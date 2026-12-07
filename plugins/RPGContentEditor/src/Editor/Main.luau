@@ -13,7 +13,7 @@ function Main.start(_plugin: Plugin, widget: DockWidgetPluginGui)
 	local T = root.Tabs
 	local tabs = {
 		require(T.World), require(T.Spawns), require(T.Encounters), require(T.Loot), require(T.Levels),
-		require(T.Npcs), require(T.Dialogue), require(T.Quests), require(T.Validation),
+		require(T.Npcs), require(T.Dialogue), require(T.Quests), require(T.Stages), require(T.Validation),
 	}
 	local built = false
 	local selectionConn

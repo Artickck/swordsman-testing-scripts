@@ -46,6 +46,10 @@ local ACTIONS = {
 	{ value = "SetFlag", label = "Set flag", fields = { { key = "SetFlag", label = "Flag", kind = "string" } } },
 	{ value = "ClearFlag", label = "Clear flag", fields = { { key = "ClearFlag", label = "Flag", kind = "string" } } },
 	{ value = "Discover", label = "Discover place", fields = { { key = "Discover", label = "Place id", kind = "enum", options = function(ctx) return ctx.refs.places() end } } },
+	{ value = "SetStoryStage", label = "Set story stage", fields = {
+		{ key = "SetStoryStage", label = "Stage", kind = "enum", options = function(ctx) return ctx.refs.storyStages() end },
+		{ key = "Story", label = "Story line", kind = "enum", allowEmpty = true, emptyLabel = "(default line)", options = function(ctx) return ctx.refs.storyLines() end },
+	} },
 }
 Form.CONDITIONS, Form.ACTIONS = CONDITIONS, ACTIONS
 

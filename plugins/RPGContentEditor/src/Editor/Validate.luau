@@ -178,6 +178,15 @@ function Validate.run(tabs)
 			end
 		end
 	end
+	-- tab-provided checks (Story Stages: stages with no way in, triggers naming unknown stages/quests/places)
+	for _, t in tabs do
+		if t.checks then
+			local ok, list = pcall(t.checks)
+			if not ok then add("Error", t.name .. " checks failed: " .. tostring(list)) else
+				for _, r in list do add(r.level, r.text, t.key, r.id) end
+			end
+		end
+	end
 	local order = { Error = 1, Warning = 2, Info = 3 }
 	table.sort(out, function(a, b)
 		if order[a.level] ~= order[b.level] then return order[a.level] < order[b.level] end
