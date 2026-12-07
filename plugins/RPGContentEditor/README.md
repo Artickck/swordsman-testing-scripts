@@ -1,0 +1,15 @@
+# RPG Content Editor (Studio plugin)
+
+Dockable Studio window (toolbar **RPG Content > Content Editor**) for world content of Swordsman Testing:
+World & Zones, Enemy Spawns, Encounters, Loot Tables, Enemy Levels, NPCs, Dialogue, Quests, Validation.
+
+It edits the game's existing data only:
+- Config modules in `ReplicatedStorage.Shared.Config` (LootConfig, QuestConfig, DialogueConfig, NPCConfig,
+  EnemyConfig, EnemyLevelConfig) by surgical source patches. Every write is re-loaded and compared with the
+  expected data before it is applied, backed up to `ServerStorage.Backups.ContentEditor_<date>`, and undoable.
+- Workspace content the services read (Encounter folders and their spawn points, zone parts, NPCSpawn markers,
+  checkpoints). Backups of those strip CollectionService tags (kept in attribute `EditorTags`).
+
+Viewport markers are adornments in CoreGui (never saved or published). No DataStore access, no publishing.
+
+Build: `python3 build.py src rbxmx RPGContentEditor.rbxmx`, copy to `%LOCALAPPDATA%\Roblox\Plugins`.
