@@ -1,10 +1,7 @@
---[[ Self-test hook for automated checks: a BindableFunction in CoreGui (never saved with the place).
-	Invoke(command, ...) -> string. Dry-run commands change nothing; "writetest" writes a temporary loot table, checks
+--[[ Self-tests run through the loader's test hook. Dry-run commands change nothing; "writetest" writes a temporary loot table, checks
 	LootConfig loads it, deletes it again and confirms the source is byte-identical, then removes its own backups. ]]
-local CoreGui = game:GetService("CoreGui")
-
 local Store = require(script.Parent.Store)
-local Source = require(script.Parent.Source)
+local Source = require(script.Parent.Patch)
 local U = require(script.Parent.Util)
 
 local Hook = {}
@@ -121,22 +118,6 @@ function Hook.writetest(): string
 	end
 	if #folder:GetChildren() == 0 then folder:Destroy() end
 	return table.concat(out, "\n")
-end
-
-function Hook.start(api)
-	local old = CoreGui:FindFirstChild("RPGContentEditorTest")
-	if old then old:Destroy() end
-	local f = Instance.new("BindableFunction")
-	f.Name = "RPGContentEditorTest"
-	f.Archivable = false
-	f.OnInvoke = function(cmd, ...)
-		local fn = Hook[cmd] or api[cmd]
-		if not fn then return "unknown command " .. tostring(cmd) end
-		local ok, res = pcall(fn, ...)
-		return if ok then res else "ERROR " .. tostring(res)
-	end
-	f.Parent = CoreGui
-	return f
 end
 
 return Hook

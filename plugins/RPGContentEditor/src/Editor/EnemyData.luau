@@ -1,6 +1,6 @@
 -- Enemy type definitions (EnemyConfig.Types) and level math (EnemyLevelConfig), read-only helpers + safe field writes.
 local Store = require(script.Parent.Store)
-local Source = require(script.Parent.Source)
+local Source = require(script.Parent.Patch)
 local U = require(script.Parent.Util)
 
 local E = {}

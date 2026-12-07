@@ -247,7 +247,7 @@ function Kit.scroll(parent, props)
 end
 
 -- Bordered card for a list row (objective, drop, dialogue node...). Returns the card frame.
-function Kit.card(parent, title: string?, tools: { { string, () -> (), string? } }?)
+function Kit.card(parent, title: string?, tools: { any }?)
 	local card = Kit.frame(parent, { BackgroundTransparency = 0, BackgroundColor3 = P.panel })
 	Kit.corner(card, 4)
 	Kit.stroke(card)
