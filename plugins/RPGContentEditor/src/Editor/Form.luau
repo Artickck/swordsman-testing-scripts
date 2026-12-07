@@ -32,6 +32,11 @@ local CONDITIONS = {
 	} },
 	{ value = "Flag", label = "Flag set", fields = { { key = "Flag", label = "Flag", kind = "string" } } },
 	{ value = "NotFlag", label = "Flag not set", fields = { { key = "NotFlag", label = "Flag", kind = "string" } } },
+	{ value = "StoryStage", label = "Story stage", fields = {
+		{ key = "StoryStage", label = "Stage", kind = "enum", options = function(ctx) return ctx.refs.storyStages() end },
+		{ key = "Story", label = "Story line", kind = "enum", allowEmpty = true, emptyLabel = "(default line)", options = function(ctx) return ctx.refs.storyLines() end },
+		{ key = "State", label = "State", kind = "enum", allowEmpty = true, emptyLabel = "(Reached)", options = function() return { "Reached", "Current", "NotReached" } end },
+	} },
 	{ value = "Discovered", label = "Discovered place", fields = { { key = "Discovered", label = "Place id", kind = "enum", options = function(ctx) return ctx.refs.places() end } } },
 }
 local ACTIONS = {
@@ -44,9 +49,18 @@ local ACTIONS = {
 }
 Form.CONDITIONS, Form.ACTIONS = CONDITIONS, ACTIONS
 
+-- The variant an entry matches, or nil when it has keys or value shapes the form can't show (Any/Not/All, QuestState,
+-- numeric flag comparisons, Level tables...): those are shown read-only so nothing is lost.
 local function variantOf(variants, entry)
 	for _, v in variants do
-		if entry[v.value] ~= nil then return v end
+		if entry[v.value] ~= nil then
+			local known = { Text = true }
+			for _, f in v.fields do known[f.key] = true end
+			for k, val in entry do
+				if not known[k] or type(val) == "table" then return nil end
+			end
+			return v
+		end
 	end
 	return nil
 end
@@ -59,7 +73,7 @@ local function variantList(holder, list, variants, ctx, what)
 			{ "Remove", function() table.remove(list, i) ctx.dirty() ctx.rerender() end },
 		})
 		if not v then
-			Kit.note(card, "Complex " .. what .. " (Any/Not/All): kept as is, edit it in the script.", P.warn)
+			Kit.note(card, "Advanced " .. what .. " (" .. table.concat(U.keys(entry), ", ") .. "): kept as is, edit it in the script.", P.warn)
 		else
 			local typeRow = Kit.row(card, "Type")
 			Kit.dropdown(typeRow, v.value, function() return variants end, function(newType)

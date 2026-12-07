@@ -53,10 +53,13 @@ function Hook.patchtest(): string
 			assert(U.get(got, probePath) and U.get(got, probePath).Name == "probe", "probe missing after insert")
 			local removed = Source.delete(added, probePath)
 			assert(removed == original, "delete didn't restore the exact source")
-			local first = U.keys(U.get(data, path))[1]
-			local fp = table.move(path, 1, #path, 1, { [#path + 1] = first })
-			if Source.locate(original, fp) == "table" then
-				local renamed = Source.rename(original, fp, "ZzRenamed")
+			-- rename works on constructor fields; entries added by `Root.X = {` statements are never renamed by the editor
+			local first, renamed
+			for _, key in U.keys(U.get(data, path)) do
+				local okR, r = pcall(Source.rename, original, table.move(path, 1, #path, 1, { [#path + 1] = key }), "ZzRenamed")
+				if okR then first, renamed = key, r break end
+			end
+			if first then
 				local back = Source.rename(renamed, table.move(path, 1, #path, 1, { [#path + 1] = "ZzRenamed" }), first)
 				assert(back == original, "rename round trip changed the source")
 			end

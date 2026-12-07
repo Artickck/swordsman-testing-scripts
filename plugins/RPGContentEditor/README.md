@@ -13,3 +13,10 @@ It edits the game's existing data only:
 Viewport markers are adornments in CoreGui (never saved or published). No DataStore access, no publishing.
 
 Build: `python3 build.py src rbxmx RPGContentEditor.rbxmx`, copy to `%LOCALAPPDATA%\Roblox\Plugins`.
+
+## Developing without restarting Studio
+Studio only reads local plugins at startup. The loader (`src/init.server.luau`) runs the `Editor` folder, or
+`ServerStorage.RPGContentEditorDev` when that exists, and exposes `CoreGui.RPGContentEditorTest` (BindableFunction):
+`export` (copy Editor to ServerStorage.RPGContentEditorDev), `reload`, `compile`, `unexport`, `patchtest`,
+`writetest`, `validate`, `open(tab, id)`, `status`, `run(fn)`. Edit the dev copy, `reload`, then copy the changes
+back into `src/Editor` and `unexport` before saving the place.

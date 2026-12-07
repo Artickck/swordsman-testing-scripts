@@ -282,6 +282,7 @@ local function num(n: number): string
 	if n ~= n then return "0 / 0" end
 	if n == math.floor(n) and math.abs(n) < 1e15 then return ("%d"):format(n) end
 	local s = ("%.10g"):format(n)
+	if tonumber(s) ~= n then s = ("%.17g"):format(n) end
 	return s
 end
 
@@ -300,6 +301,12 @@ function Source.literal(v: any, indent: string): string
 		return ("UDim2.new(%s, %s, %s, %s)"):format(num(v.X.Scale), num(v.X.Offset), num(v.Y.Scale), num(v.Y.Offset))
 	end
 	if kind == "EnumItem" then return tostring(v) end
+	if kind == "CFrame" then
+		local c = { v:GetComponents() }
+		if v.Rotation == CFrame.identity then return ("CFrame.new(%s, %s, %s)"):format(num(c[1]), num(c[2]), num(c[3])) end
+		for i, x in c do c[i] = num(x) end
+		return "CFrame.new(" .. table.concat(c, ", ") .. ")"
+	end
 	if kind ~= "table" then error("Can't write a " .. kind .. " value to a config module") end
 	local n = #v
 	local keys = {}

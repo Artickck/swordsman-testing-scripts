@@ -41,6 +41,7 @@ local function condText(list)
 		elseif c.Flag then table.insert(parts, "flag " .. c.Flag)
 		elseif c.NotFlag then table.insert(parts, "not flag " .. c.NotFlag)
 		elseif c.Discovered then table.insert(parts, "discovered " .. c.Discovered)
+		elseif c.StoryStage then table.insert(parts, ("story %s %s"):format(c.State or "Reached", c.StoryStage))
 		else table.insert(parts, "complex condition") end
 	end
 	return table.concat(parts, " and ")

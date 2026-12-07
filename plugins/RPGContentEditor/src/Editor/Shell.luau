@@ -102,6 +102,7 @@ end
 
 local function listItems()
 	local tab = state.tab
+	if not tab.items then return {} end
 	local ok, items = pcall(tab.items)
 	if not ok then
 		status("Couldn't list " .. tab.name .. ": " .. tostring(items), P.danger)
@@ -369,5 +370,8 @@ end
 
 -- Rename hook for tabs that change an id while saving (so the shell reopens the new id).
 function Shell.setNewId(id) state.newId = id end
+
+-- For the loader's scripted UI tests.
+Shell.internals = { state = state, ui = ui, save = doSave, items = listItems }
 
 return Shell

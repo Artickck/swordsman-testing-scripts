@@ -57,6 +57,17 @@ function Refs.checkpoints()
 end
 
 -- Discover targets: discoverable zone ids and checkpoint ids (both record discovery).
+-- StoryConfig (story thread): stage ids of every line, and line ids.
+function Refs.storyStages()
+	local data = Store.get("StoryConfig")
+	local out = {}
+	for lineId, line in (data and data.Lines) or {} do
+		for _, st in line.Stages or {} do table.insert(out, { value = st.Id, label = st.Id .. "  (" .. lineId .. ")" }) end
+	end
+	return out
+end
+function Refs.storyLines() return keys("StoryConfig", "Lines") end
+
 function Refs.places()
 	local out = {}
 	for _, z in Refs.zones() do table.insert(out, { value = z, label = z .. "  (zone)" }) end

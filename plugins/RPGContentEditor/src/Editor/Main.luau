@@ -84,7 +84,7 @@ function Main.start(_plugin: Plugin, widget: DockWidgetPluginGui)
 			end
 			return ("%d errors, %d warnings, %d info\n"):format(counts.Error, counts.Warning, counts.Info) .. table.concat(lines, "\n")
 		end,
-		status = function() return if Shell.isDirty() then "dirty" else "clean" end end,
+		status = function() return if Shell.isDirty() then "dirty" else "clean" end,
 		-- Runs fn(env) with the editor's modules, for scripted UI/flow tests.
 		run = function(fn) return fn({ Shell = Shell, Markers = Markers, World = World, tabs = tabs, root = root }) end,
 	}
