@@ -11,7 +11,7 @@ local P = Kit.colors()
 
 local Shell = {}
 Shell.tabs = {}
-local state = { tab = nil, id = nil, draft = nil, original = nil, isNew = false, dirty = false, search = "" }
+local state = { tab = nil, id = nil, draft = nil, original = nil, isNew = false, dirty = false, search = "", listHidden = false }
 local ui = {}
 
 local function status(text: string, color: Color3?)
@@ -137,7 +137,16 @@ renderList = function()
 end
 Shell.refreshList = function() if ui.list then renderList() end end
 
+local function layout()
+	local tab = state.tab
+	local hide = tab.full or (tab.canHideList and state.listHidden)
+	ui.listPanel.Visible = not hide
+	ui.detailHolder.Position = if hide then UDim2.fromOffset(0, 0) else UDim2.fromOffset(232, 0)
+	ui.detailHolder.Size = if hide then UDim2.fromScale(1, 1) else UDim2.new(1, -232, 1, 0)
+end
+
 function Shell.open(tab, id, draft, isNew)
+	if state.tab and state.tab ~= tab and state.tab.onLeave then pcall(state.tab.onLeave) end
 	state.tab, state.id, state.isNew = tab, id, isNew == true
 	state.dirty = isNew == true
 	if id ~= nil and draft == nil and not tab.full then
@@ -154,9 +163,7 @@ function Shell.open(tab, id, draft, isNew)
 	for _, t in Shell.tabs do
 		if t.navButton then t.navButton.BackgroundColor3 = if t == tab then P.selected else P.bg end
 	end
-	ui.listPanel.Visible = not tab.full
-	ui.detailHolder.Position = if tab.full then UDim2.fromOffset(0, 0) else UDim2.fromOffset(232, 0)
-	ui.detailHolder.Size = if tab.full then UDim2.fromScale(1, 1) else UDim2.new(1, -232, 1, 0)
+	layout()
 	ui.saveBar.Visible = not tab.full
 	ui.newBtn.Visible = tab.create ~= nil
 	ui.dupBtn.Visible = tab.duplicate ~= nil
@@ -319,6 +326,17 @@ function Shell.build(widget: DockWidgetPluginGui, tabs)
 		if state.id == nil or state.isNew then return status("Select a saved entry to rename.", P.warn) end
 		guard(function()
 			local old = state.id
+			if tab.renameName then
+				Kit.prompt("Rename " .. tostring(old), "Display name. The id <b>" .. tostring(old) .. "</b> never changes.", tab.displayName(old), function(text)
+					return if U.trim(text) == "" then "Enter a name" else nil
+				end, function(name)
+					local ok, msg = tab.rename(old, U.trim(name))
+					if ok == false then return status("Rename failed: " .. tostring(msg), P.danger) end
+					status("Renamed " .. tostring(old) .. " to \"" .. U.trim(name) .. "\"", P.ok)
+					Shell.open(tab, old)
+				end)
+				return
+			end
 			local warning = if tab.references then tab.references(old) else nil
 			Kit.prompt("Rename " .. tostring(old), "New id." .. (if warning and warning ~= "" then "\n<font color='#e6a028'>Referenced by: " .. warning .. ". Those references are NOT renamed; Validation will list them.</font>" else ""),
 				tostring(old), idRule(tab), function(id)
@@ -366,6 +384,23 @@ function Shell.build(widget: DockWidgetPluginGui, tabs)
 	Kit.overlay = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 50, Parent = root })
 	Store.onChanged(function() if ui.list then renderList() end end)
 	Shell.open(tabs[1], nil)
+end
+
+-- Tabs that can use the whole width (canHideList) toggle the entry list.
+function Shell.listHidden(): boolean return state.listHidden end
+function Shell.setListHidden(hidden: boolean)
+	state.listHidden = hidden
+	if state.tab then
+		layout()
+		renderDetail(true)
+	end
+end
+Shell.cancel = doCancel
+function Shell.rerender() if state.tab and ui.detail then renderDetail(true) end end
+
+-- Called when the window closes or the plugin unloads: lets the open tab clean up (camera, preview objects).
+function Shell.leave()
+	if state.tab and state.tab.onLeave then pcall(state.tab.onLeave) end
 end
 
 -- Rename hook for tabs that change an id while saving (so the shell reopens the new id).

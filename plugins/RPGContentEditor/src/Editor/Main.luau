@@ -13,7 +13,7 @@ function Main.start(_plugin: Plugin, widget: DockWidgetPluginGui)
 	local T = root.Tabs
 	local tabs = {
 		require(T.World), require(T.Spawns), require(T.Encounters), require(T.Loot), require(T.Levels),
-		require(T.Npcs), require(T.Dialogue), require(T.Quests), require(T.Stages), require(T.Validation),
+		require(T.Npcs), require(T.Dialogue), require(T.Quests), require(T.Stages), require(T.Cutscenes), require(T.Validation),
 	}
 	local built = false
 	local selectionConn
@@ -44,16 +44,19 @@ function Main.start(_plugin: Plugin, widget: DockWidgetPluginGui)
 
 	function handle.onEnabled(enabled: boolean)
 		if enabled then
+			if built then Shell.rerender() end
 			ensureBuilt()
 			Markers.start()
 			selectionConn = selectionConn or Selection.SelectionChanged:Connect(onSelection)
 		else
+			Shell.leave()
 			Markers.stop()
 			if selectionConn then selectionConn:Disconnect() selectionConn = nil end
 		end
 	end
 
 	function handle.stop()
+		Shell.leave()
 		Markers.stop()
 		if selectionConn then selectionConn:Disconnect() selectionConn = nil end
 	end

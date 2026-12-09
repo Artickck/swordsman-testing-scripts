@@ -256,11 +256,13 @@ end
 -- Serializer (Luau literal text). indent = indentation of the line the value starts on.
 
 local ORDER = {
-	"Id", "Name", "Template", "Dialogue", "Palette", "Skin", "Anchored", "Category", "MaxDistance", "Item", "Type", "Target",
+	"T", "Do", "Actor", "Id", "Name", "Template", "Dialogue", "Palette", "Skin", "Anchored", "Category", "MaxDistance", "Item", "Type", "Target",
 	"Count", "Group", "Chance", "Min", "Max", "Rarity", "Level", "Text", "If", "Node", "Lines", "Actions", "Next", "Options",
 	"Close", "Fail", "Start", "Nodes", "Description", "RecommendedLevel", "Repeatable", "Abandonable", "Prerequisites",
 	"TurnIn", "Objectives", "Rewards", "XP", "Items", "Flags", "CompletionFlag", "Guaranteed", "Drops",
 	"Quest", "State", "Flag", "Value", "NotFlag", "Discovered", "StartQuest", "CompleteQuest", "AbandonQuest", "SetFlag", "ClearFlag", "Discover",
+	"Enabled", "Duration", "Fps", "Origin", "Actors", "Npc", "Camera", "Events", "Position", "LookAt", "Fov", "Ease", "Cut",
+	"Animation", "Loop", "Speed", "Wait", "Speaker", "Sound", "Volume", "Vfx", "At", "Scale", "Shake", "Frequency", "Decay", "OnComplete",
 }
 local RANK = {}
 for i, k in ORDER do RANK[k] = i end
@@ -286,6 +288,16 @@ local function num(n: number): string
 	return s
 end
 
+-- Shortest text that loads back to the same single-precision value (Vector3 components are float32).
+local function f32(n: number): string
+	if n == math.floor(n) and math.abs(n) < 1e7 then return ("%d"):format(n) end
+	for digits = 1, 9 do
+		local s = ("%." .. digits .. "g"):format(n)
+		if Vector3.new(tonumber(s), 0, 0).X == n then return s end
+	end
+	return num(n)
+end
+
 function Source.literal(v: any, indent: string): string
 	local kind = typeof(v)
 	if kind == "nil" then return "nil" end
@@ -295,7 +307,7 @@ function Source.literal(v: any, indent: string): string
 	if kind == "Color3" then
 		return ("Color3.fromRGB(%d, %d, %d)"):format(math.round(v.R * 255), math.round(v.G * 255), math.round(v.B * 255))
 	end
-	if kind == "Vector3" then return ("Vector3.new(%s, %s, %s)"):format(num(v.X), num(v.Y), num(v.Z)) end
+	if kind == "Vector3" then return ("Vector3.new(%s, %s, %s)"):format(f32(v.X), f32(v.Y), f32(v.Z)) end
 	if kind == "Vector2" then return ("Vector2.new(%s, %s)"):format(num(v.X), num(v.Y)) end
 	if kind == "UDim2" then
 		return ("UDim2.new(%s, %s, %s, %s)"):format(num(v.X.Scale), num(v.X.Offset), num(v.Y.Scale), num(v.Y.Offset))
