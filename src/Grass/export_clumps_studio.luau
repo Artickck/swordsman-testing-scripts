@@ -1,0 +1,2 @@
+-- Run in Studio (Edit, command bar or MCP execute_luau): dumps the clump meshes GrassController builds
+-- (same generator, same Random.new(7)) as JSON for studio_json_to_glb.py. Keep in sync with buildVariant.

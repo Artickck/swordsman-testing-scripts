@@ -15,9 +15,16 @@ return {
 
 	-- Shared clump meshes and the painted texture (EditableImage needs Game Settings > Security > Mesh/Image APIs).
 	Clump = {
-		-- uploaded clump meshes { { Id = number, Offset = Vector3 } }; nil = build them on the client from the values below
-		-- (v1 uploads, before the smooth/wavy pass, are kept in ServerStorage.Backup_Grass.GrassConfig_PreSmooth)
-		Meshes = nil,
+		-- uploaded clump meshes (assets GrassClumpV2_1..6, exported from the values below with Random.new(7));
+		-- nil = build them on the client instead. Re-export and re-upload after changing the shape values.
+		Meshes = {
+			{ Id = 121984653007546, Offset = Vector3.new(-0.1088, 1.115, -0.1095) },
+			{ Id = 136928292968361, Offset = Vector3.new(0.148, 1.1192, -0.3235) },
+			{ Id = 109435090059028, Offset = Vector3.new(0.0881, 1.0918, 0.0393) },
+			{ Id = 109015579230436, Offset = Vector3.new(0.1575, 1.0777, 0.0381) },
+			{ Id = 133904173067278, Offset = Vector3.new(0.0343, 1.1485, 0.0994) },
+			{ Id = 104315173149849, Offset = Vector3.new(-0.0274, 1.1038, 0.067) },
+		},
 		Variants = 6,
 		Blades = { 9, 13 },
 		Height = { 1.5, 2.3 },
