@@ -263,7 +263,7 @@ local function gatherInfluencers(camPos)
 			table.insert(list, { Body = body, Root = rootPart, State = state })
 		end
 	end
-	for _, plr in Players:GetPlayers() do
+	for _, plr in if Config.LocalPlayerOnly then { Players.LocalPlayer } else Players:GetPlayers() do
 		local char = plr.Character
 		if char then consider(char, char:FindFirstChild("HumanoidRootPart"), char:GetAttribute("CombatState")) end
 	end

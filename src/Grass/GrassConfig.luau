@@ -4,6 +4,7 @@ local function rad(d) return math.rad(d) end
 
 return {
 	Enabled = true,
+	LocalPlayerOnly = true, -- Christian 2026-12-09: each player only sees grass react to their own character
 	Quality = "High", -- "High" | "Medium" | "Low" | "Auto" (Auto reads the player's graphics level)
 
 	Tiers = {
