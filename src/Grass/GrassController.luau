@@ -18,7 +18,7 @@ local UP = Vector3.yAxis
 
 local tier
 local root -- Workspace.GrassClient, local only
-local variants = {} -- { Part, Offset, Mesh, ColorIds = { {id, shade, hue} } }
+local variants = {} -- { Part, Offset, Mesh }
 local clumpColor = Config.Color
 
 -- clump data, parallel arrays
@@ -46,17 +46,47 @@ end
 
 -- Mesh -------------------------------------------------------------------------------------------
 
-local function shadeColor(shade, hue)
-	local h, s, v = clumpColor:ToHSV()
-	return Color3.fromHSV((h + hue) % 1, math.clamp(s * (2 - shade) * 0.5 + s * 0.5, 0, 1), math.clamp(v * shade, 0, 1))
+local texture -- shared EditableImage, 4 blade styles side by side, repainted when the grass colour changes
+local STRAW = Color3.fromHex("b9a66b")
+-- hue shift, saturation, value, how far the tip dries toward straw
+local STYLES = { { 0, 1, 1, 0 }, { -0.02, 0.92, 1.1, 0.2 }, { 0.025, 1.05, 0.84, 0 }, { -0.035, 0.8, 1.04, 0.55 } }
+
+local function paintTexture()
+	local size = Config.Texture.Size
+	local buf = buffer.create(size * size * 4)
+	local h0, s0, v0 = clumpColor:ToHSV()
+	local rng = Random.new(5)
+	local colW = size // #STYLES
+	local streak = {}
+	for x = 0, size - 1 do streak[x] = rng:NextNumber(-1, 1) end
+	for y = 0, size - 1 do
+		local t = 1 - y / (size - 1) -- 0 at the root (bottom row), 1 at the tip
+		for x = 0, size - 1 do
+			local col = math.min(x // colW, #STYLES - 1)
+			local st = STYLES[col + 1]
+			local u = (x - col * colW + 0.5) / colW
+			local mid = 1 - math.abs(u - 0.5) * 2 -- 1 on the midrib, 0 at the edges
+			local h = (h0 + st[1] - 0.015 * t) % 1
+			local s = math.clamp(s0 * st[2] * (1 - 0.15 * t), 0, 1)
+			local v = math.clamp(v0 * st[3] * (0.85 + 0.3 * t) * (0.88 + 0.14 * mid) * (1 + 0.07 * streak[x]) * (1 + rng:NextNumber(-0.03, 0.03)), 0, 1)
+			local c = Color3.fromHSV(h, s, v)
+			if st[4] > 0 then c = c:Lerp(STRAW, st[4] * math.clamp((t - 0.55) / 0.45, 0, 1)) end
+			local o = (y * size + x) * 4
+			buffer.writeu8(buf, o, math.floor(c.R * 255 + 0.5))
+			buffer.writeu8(buf, o + 1, math.floor(c.G * 255 + 0.5))
+			buffer.writeu8(buf, o + 2, math.floor(c.B * 255 + 0.5))
+			buffer.writeu8(buf, o + 3, 255)
+		end
+	end
+	texture:WritePixelsBuffer(Vector2.zero, Vector2.new(size, size), buf)
 end
 
 local function buildVariant(rng)
 	local c = Config.Clump
 	local em = AssetService:CreateEditableMesh()
-	local colorIds = {}
 	local minV, maxV = Vector3.one * math.huge, -Vector3.one * math.huge
 	local blades = rng:NextInteger(c.Blades[1], c.Blades[2])
+	local styles = #STYLES
 	for _ = 1, blades do
 		local a = rng:NextNumber(0, math.pi * 2)
 		local r = math.sqrt(rng:NextNumber()) * c.Spread
@@ -67,7 +97,8 @@ local function buildVariant(rng)
 		local lean = c.Lean * rng:NextNumber(0.4, 1.3)
 		local face = rng:NextNumber(0, math.pi)
 		local side = Vector3.new(math.cos(face), 0, math.sin(face))
-		local hue = rng:NextNumber(-c.HueJitter, c.HueJitter)
+		local col = rng:NextInteger(0, styles - 1)
+		local u0, u1 = (col + 0.06) / styles, (col + 0.94) / styles
 
 		local left, right, shades = {}, {}, {}
 		for s = 0, c.Segments do
@@ -76,31 +107,38 @@ local function buildVariant(rng)
 			local half = w * 0.5 * (1 - t) ^ 0.8
 			left[s] = center - side * half
 			right[s] = center + side * half
-			shades[s] = lerp(c.BaseShade, c.TipShade, t)
+			shades[s] = math.clamp(lerp(c.BaseShade, c.TipShade, t), 0, 1)
 			minV, maxV = minV:Min(left[s]):Min(right[s]), maxV:Max(left[s]):Max(right[s])
 		end
 
 		-- both faces get their own vertices so each side keeps a clean normal
 		for _, flip in { false, true } do
-			local vl, vr, cid = {}, {}, {}
+			local vl, vr, cid, ul, ur = {}, {}, {}, {}, {}
 			for s = 0, c.Segments do
+				local t = s / c.Segments
 				vl[s] = em:AddVertex(left[s])
-				vr[s] = if s == c.Segments then vl[s] else em:AddVertex(right[s])
-				cid[s] = em:AddColor(shadeColor(shades[s], hue), 1)
-				table.insert(colorIds, { cid[s], shades[s], hue })
+				ul[s] = em:AddUV(Vector2.new(if s == c.Segments then (u0 + u1) / 2 else u0, 1 - t))
+				if s == c.Segments then
+					vr[s], ur[s] = vl[s], ul[s]
+				else
+					vr[s] = em:AddVertex(right[s])
+					ur[s] = em:AddUV(Vector2.new(u1, 1 - t))
+				end
+				cid[s] = em:AddColor(Color3.new(shades[s], shades[s], shades[s]), 1)
 			end
 			local n = em:AddNormal((UP * 0.8 + outward * (if flip then -0.35 else 0.35)).Unit)
-			local function tri(a1, b1, c1, ca, cb, cc)
+			local function tri(a1, b1, c1, ua, ub, uc, ca, cb, cc)
 				local f = if flip then em:AddTriangle(a1, c1, b1) else em:AddTriangle(a1, b1, c1)
 				em:SetFaceNormals(f, { n, n, n })
+				em:SetFaceUVs(f, if flip then { ua, uc, ub } else { ua, ub, uc })
 				em:SetFaceColors(f, if flip then { ca, cc, cb } else { ca, cb, cc })
 			end
 			for s = 0, c.Segments - 1 do
 				if s + 1 == c.Segments then
-					tri(vl[s], vr[s], vl[s + 1], cid[s], cid[s], cid[s + 1])
+					tri(vl[s], vr[s], vl[s + 1], ul[s], ur[s], ul[s + 1], cid[s], cid[s], cid[s + 1])
 				else
-					tri(vl[s], vr[s], vr[s + 1], cid[s], cid[s], cid[s + 1])
-					tri(vl[s], vr[s + 1], vl[s + 1], cid[s], cid[s + 1], cid[s + 1])
+					tri(vl[s], vr[s], vr[s + 1], ul[s], ur[s], ur[s + 1], cid[s], cid[s], cid[s + 1])
+					tri(vl[s], vr[s + 1], vl[s + 1], ul[s], ur[s + 1], ul[s + 1], cid[s], cid[s + 1], cid[s + 1])
 				end
 			end
 		end
@@ -115,19 +153,16 @@ local function buildVariant(rng)
 	p.Massless = true
 	p.Material = Enum.Material.SmoothPlastic
 	p.Color = Color3.new(1, 1, 1)
+	p.TextureContent = Content.fromObject(texture)
 	p.Name = "GrassClump"
-	return { Part = p, Offset = (minV + maxV) / 2, Mesh = em, ColorIds = colorIds }
+	return { Part = p, Offset = (minV + maxV) / 2, Mesh = em }
 end
 
 local function recolor()
 	local stored = ReplicatedStorage:FindFirstChild("WorldColors")
 	local v = stored and stored:GetAttribute("GrassClumps")
 	clumpColor = if typeof(v) == "Color3" then v else Config.Color
-	for _, variant in variants do
-		for _, entry in variant.ColorIds do
-			variant.Mesh:SetColor(entry[1], shadeColor(entry[2], entry[3]))
-		end
-	end
+	paintTexture()
 end
 
 -- Placement --------------------------------------------------------------------------------------
@@ -444,6 +479,7 @@ function GrassController.Start()
 	root.Parent = workspace
 
 	local ok, err = pcall(function()
+		texture = AssetService:CreateEditableImage({ Size = Vector2.new(Config.Texture.Size, Config.Texture.Size) })
 		local rng = Random.new(7)
 		for v = 1, Config.Clump.Variants do variants[v] = buildVariant(rng) end
 	end)

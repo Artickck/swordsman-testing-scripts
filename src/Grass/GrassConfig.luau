@@ -16,18 +16,19 @@ return {
 	-- Shared clump meshes, built once per client with EditableMesh (Game Settings > Security > Mesh/Image APIs).
 	Clump = {
 		Variants = 4,
-		Blades = { 8, 12 },
+		Blades = { 7, 11 },
 		Height = { 0.9, 1.6 },
-		Width = { 0.13, 0.22 },
+		Width = { 0.16, 0.27 },
 		Spread = 0.5, -- blade root scatter radius
 		Lean = 0.4, -- natural outward curve at the tip
 		Segments = 3,
-		BaseShade = 0.5,
+		BaseShade = 0.6, -- vertex ambient occlusion toward the root (colour comes from the texture)
 		TipShade = 1.0,
-		HueJitter = 0.025,
 		Scale = { 0.8, 1.2 },
 		Sink = 0.2, -- studs pushed into the ground so slopes never show a floating base
 	},
+
+	Texture = { Size = 128 }, -- painted at load from the grass colour; 4 blade styles side by side
 
 	Placement = {
 		Density = 0.55, -- clumps per square stud (an area's "Density" attribute overrides)
