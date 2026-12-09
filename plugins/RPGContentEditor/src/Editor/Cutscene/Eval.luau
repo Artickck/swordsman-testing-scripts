@@ -1,8 +1,10 @@
 --[[ Deterministic scene state at a time t, for scrubbing and the viewport preview. Mirrors the runtime so what you scrub
 	is what plays: camera keys as SceneController.shot (the key before t eased toward the next with TweenService:GetValue,
 	default Sine InOut; a Cut key jumps), actors as NpcAnimator (MoveTo slides the root at Speed, default 6, keeping its home
-	height; yaw approaches the walk/face direction at NPCConfig.TurnSpeed). Differences, by design: a Wait event finishes the
-	actor's walk at once instead of holding the clock, and a Face toward "Player" is ignored (no player in Edit mode). ]]
+	height; yaw approaches the walk/face direction at NPCConfig.TurnSpeed). A Wait holds the scene clock (camera, events)
+	while its actor walks, at most WaitLimit s, and the other actors keep moving, as in SceneController: scrubbing to the Wait's
+	time shows the end of the hold unless opts.Held says how much of it has played. A Face toward "Player" is ignored (no
+	player in Edit mode). Env layers and Show/Hide states at t: Eval.env / Eval.objects. ]]
 local TweenService = game:GetService("TweenService")
 
 local Eval = {}
@@ -44,10 +46,13 @@ function Eval.shot(def, t: number, points, defaultFov: number): (CFrame?, number
 	return cf, fov
 end
 
---[[ Simulates every actor from 0 to t. homes[name] = { Root = CFrame, Head = number (head height above root) }; actors
-	without a home start at the scene Origin. Returns states[name] = { CFrame, Moving, Anim = { Name, Start, Loop }? } and,
-	when arrivals is a table, fills arrivals[moveToEvent] = time the walk ends (for timeline bars). ]]
-function Eval.actors(def, t: number, homes, turnSpeed: number, arrivals: { [any]: number }?)
+--[[ Simulates every actor from 0 to scene time t. homes[name] = { Root = CFrame, Head = number (head height above root) };
+	actors without a home start at the scene Origin. Returns states[name] = { CFrame, Moving, Speed?, Anim = { Name, Start,
+	Loop }? } and, when arrivals is a table, fills arrivals[moveToEvent] = scene time the walk ends (timeline bars).
+	opts = { WaitLimit?, Held? (s of a hold at t already played), Holds? (filled: [waitEvent] = hold length) }. ]]
+function Eval.actors(def, t: number, homes, turnSpeed: number, arrivals: { [any]: number }?, opts)
+	opts = opts or {}
+	local waitLimit = tonumber(opts.WaitLimit) or 12
 	local origin = def.Origin or Vector3.zero
 	local states = {}
 	for name in def.Actors or {} do
@@ -86,14 +91,9 @@ function Eval.actors(def, t: number, homes, turnSpeed: number, arrivals: { [any]
 			s.Anim, s.Face = nil, nil
 			if s.Move and arrivals then arrivals[s.Move.Event] = clock end
 			s.Move = nil
-		elseif e.Wait ~= nil and s.Move then
-			s.Pos = s.Move.To
-			if arrivals then arrivals[s.Move.Event] = clock end
-			s.Move = nil
-			s.HomeYaw = s.Yaw
 		end
 	end
-	local function step(dt)
+	local function step(dt, advancing)
 		for _, s in states do
 			local move = s.Move
 			if move then
@@ -103,7 +103,7 @@ function Eval.actors(def, t: number, homes, turnSpeed: number, arrivals: { [any]
 					s.Pos = move.To
 					s.Move = nil
 					s.HomeYaw = s.Yaw
-					if arrivals then arrivals[move.Event] = clock + dt * (offset.Magnitude / math.max(stride, 1e-6)) end
+					if arrivals then arrivals[move.Event] = clock + (if advancing then dt * (offset.Magnitude / math.max(stride, 1e-6)) else 0) end
 				else
 					s.Pos += offset.Unit * stride
 				end
@@ -115,29 +115,74 @@ function Eval.actors(def, t: number, homes, turnSpeed: number, arrivals: { [any]
 			s.Yaw = approach(s.Yaw, s.Yaw + diff, turnSpeed, dt)
 		end
 	end
+	local waiting -- { Name, Since (real time), Event }
+	local real = 0
 	while true do
-		while events[nextEvent] and (tonumber(events[nextEvent].T) or 0) <= clock + 1e-6 do
-			apply(events[nextEvent])
-			nextEvent += 1
+		if waiting then
+			local s = states[waiting.Name]
+			if not s.Move or real - waiting.Since >= waitLimit then
+				if opts.Holds then opts.Holds[waiting.Event] = real - waiting.Since end
+				waiting = nil
+			elseif opts.Held and clock >= t - 1e-6 and real - waiting.Since >= opts.Held then
+				break
+			end
 		end
-		if clock >= t - 1e-6 then break end
-		local dt = math.min(STEP, t - clock)
-		step(dt)
-		clock += dt
+		while not waiting and events[nextEvent] and (tonumber(events[nextEvent].T) or 0) <= clock + 1e-6 do
+			local e = events[nextEvent]
+			nextEvent += 1
+			local s = e.Wait ~= nil and states[e.Wait]
+			if s and s.Move then
+				waiting = { Name = e.Wait, Since = real, Event = e }
+			else
+				apply(e)
+			end
+		end
+		if not waiting and clock >= t - 1e-6 then break end
+		local dt = if waiting then STEP else math.min(STEP, t - clock)
+		step(dt, not waiting)
+		real += dt
+		if not waiting then clock += dt end
 	end
 	local out = {}
 	for name, s in states do
-		out[name] = { CFrame = CFrame.new(s.Pos) * CFrame.Angles(0, s.Yaw, 0), Moving = s.Move ~= nil, Anim = s.Anim, Head = s.Pos + Vector3.new(0, s.Head, 0) }
+		out[name] = { CFrame = CFrame.new(s.Pos) * CFrame.Angles(0, s.Yaw, 0), Moving = s.Move ~= nil, Speed = s.Move and s.Move.Speed, Anim = s.Anim,
+			Head = s.Pos + Vector3.new(0, s.Head, 0) }
 	end
 	return out
 end
 
--- When every MoveTo in the scene arrives (walks still going at the end count as arriving at Duration + their rest).
-function Eval.arrivals(def, homes, turnSpeed: number): { [any]: number }
-	local arrivals = {}
+-- When every MoveTo in the scene arrives (walks still going at the end count as arriving at Duration + their rest), and
+-- how long each Wait holds the clock (holds[waitEvent] = s; only Waits whose actor is still walking).
+function Eval.arrivals(def, homes, turnSpeed: number, waitLimit: number?): ({ [any]: number }, { [any]: number })
+	local arrivals, holds = {}, {}
 	local horizon = (tonumber(def.Duration) or 10) + 30
-	Eval.actors(def, horizon, homes, turnSpeed, arrivals)
-	return arrivals
+	Eval.actors(def, horizon, homes, turnSpeed, arrivals, { WaitLimit = waitLimit, Holds = holds })
+	return arrivals, holds
+end
+
+-- Env events started by t, bottom first: { { Env, Alpha } } (Alpha eased over Dur, like GraphicsController.PushOverride).
+function Eval.env(def, t: number)
+	local out = {}
+	for _, e in def.Events or {} do
+		local at = tonumber(e.T) or 0
+		if type(e.Env) == "table" and at <= t then
+			local dur = tonumber(e.Dur) or 0
+			local k = if dur > 0 then math.clamp((t - at) / dur, 0, 1) else 1
+			table.insert(out, { Env = e.Env, Alpha = TweenService:GetValue(k, ease(e.Ease), Enum.EasingDirection.InOut) })
+		end
+	end
+	return out
+end
+
+-- Show/Hide state of each path at t: { [path] = "Show" | "Hide" } (the latest event wins).
+function Eval.objects(def, t: number)
+	local out = {}
+	for _, e in def.Events or {} do
+		if (tonumber(e.T) or 0) <= t then
+			if type(e.Show) == "string" then out[e.Show] = "Show" elseif type(e.Hide) == "string" then out[e.Hide] = "Hide" end
+		end
+	end
+	return out
 end
 
 -- Subtitle showing at t: speaker label and text, or nil.

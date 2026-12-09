@@ -17,6 +17,34 @@ local TRIGGER = {}
 for _, c in D.TRIGGERS do TRIGGER[c] = true end
 
 local function num(v) return typeof(v) == "number" and v == v and v >= 0 and v ~= math.huge end
+local function finite(v) return typeof(v) == "number" and v == v and math.abs(v) ~= math.huge end
+
+-- Env table against D.ENV_FIELDS / D.ENV_GROUPS (the shapes SceneService accepts); returns a problem or nil.
+local function envProblem(env): string?
+	if type(env) ~= "table" or next(env) == nil then return "sets nothing" end
+	local function fields(list, spec)
+		for k, v in list do
+			local kind
+			for _, f in spec do if f.key == k then kind = f.kind end end
+			if not kind then return "unknown field " .. tostring(k) end
+			if (kind == "number" and not finite(v)) or (kind == "Color3" and typeof(v) ~= "Color3") then return tostring(k) .. " must be a " .. kind end
+		end
+		return nil
+	end
+	local top = {}
+	for k, v in env do
+		local group
+		for _, g in D.ENV_GROUPS do if g.key == k then group = g end end
+		if group then
+			if type(v) ~= "table" or next(v) == nil then return k .. " sets nothing" end
+			local p = fields(v, group.fields)
+			if p then return k .. ": " .. p end
+		else
+			top[k] = v
+		end
+	end
+	return fields(top, D.ENV_FIELDS)
+end
 
 local function triggerTargets(on: string): { string }?
 	if on == "ZoneEnter" or on == "ZoneLeave" then return Refs.zones() end
@@ -59,8 +87,13 @@ function Check.run(id: string, def): { { level: string, text: string } }
 	if def.Origin ~= nil and typeof(def.Origin) ~= "Vector3" then err("Origin must be a position") end
 	local npcs = (Store.get("NPCConfig") or {}).Npcs or {}
 	local actors = def.Actors or {}
+	local heroes = 0
 	for name, actor in actors do
 		if name == "Player" then err("An actor can't be named Player (that name means the player's own character)")
+		elseif D.isPlayer(actor) then
+			heroes += 1
+			if heroes == 2 then err("Only one actor can be the player") end
+			if actor.Npc ~= nil then err(("Actor %s is the player and can't also name an NPC"):format(name)) end
 		elseif type(actor) ~= "table" or not npcs[actor.Npc] then err(("Actor %s: unknown NPC %s"):format(tostring(name), tostring(type(actor) == "table" and actor.Npc)))
 		elseif not D.marker(actor.Npc) then warn(("Actor %s: NPC %s has no marker in Workspace, so its steps are skipped in game"):format(name, actor.Npc)) end
 	end
@@ -98,8 +131,11 @@ function Check.run(id: string, def): { { level: string, text: string } }
 			if e.Do == "Face" and e.Position == nil and not actorOk(e.Target) then err(tag .. ": needs a position or a target") end
 			if e.Do == "Play" then
 				if type(e.Animation) ~= "string" then err(tag .. ": needs an animation")
-				elseif not table.find(D.clips(actors[e.Actor].Npc), e.Animation) then
-					warn(("%s: %s's animation set (%s) has no clip %s"):format(tag, e.Actor, D.animSet(actors[e.Actor].Npc), e.Animation))
+				elseif not D.clipExists(actors[e.Actor], e.Animation) then
+					warn(("%s: no clip %s (%s's set is %s; Set.Clip names any set)"):format(tag, e.Animation, e.Actor, D.actorSet(actors[e.Actor])))
+				end
+				if D.isPlayer(actors[e.Actor]) and not e.Animation:find("%.") then
+					info(("%s: %s plays from the player's current weapon set in game (previewed with %s); use Set.Clip to be sure it exists"):format(tag, e.Animation, D.PLAYER_SET))
 				end
 			end
 		elseif e.Wait ~= nil then
@@ -114,6 +150,20 @@ function Check.run(id: string, def): { { level: string, text: string } }
 			if not VFX[e.Vfx] or typeof(e.At) ~= "Vector3" then err(tag .. ": needs a known effect and a position") end
 		elseif e.Shake ~= nil then
 			if not num(e.Shake) then err(tag .. ": shake must be a number") end
+		elseif e.Env ~= nil then
+			local p = envProblem(e.Env)
+			if p then err(tag .. ": " .. p) end
+			if e.Dur ~= nil and not num(e.Dur) then err(tag .. ": blend time must be a number") end
+			if e.Ease ~= nil and not table.find(D.EASES, e.Ease) and not pcall(function() return Enum.EasingStyle[e.Ease] end) then err(tag .. ": unknown easing " .. tostring(e.Ease)) end
+		elseif e.Show ~= nil or e.Hide ~= nil then
+			local path = if e.Show ~= nil then e.Show else e.Hide
+			if type(path) ~= "string" or #path == 0 or #path > 200 or (e.Show ~= nil and e.Hide ~= nil) then
+				err(tag .. ": needs one object path (up to 200 characters)")
+			elseif not D.resolve(path) then
+				warn(tag .. ": nothing at " .. path .. " in this place")
+			elseif not D.resolve(path):IsDescendantOf(workspace) and not D.resolve(path):IsDescendantOf(game:GetService("ReplicatedStorage")) then
+				warn(tag .. ": " .. path .. " isn't in Workspace or ReplicatedStorage, so players never have it")
+			end
 		else
 			err(tag .. ": unknown event")
 		end

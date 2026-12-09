@@ -2,8 +2,10 @@
 	left (New, Duplicate, Rename = display name only, Delete), Save / Cancel (revert) in the header like every tab. The
 	detail panel has transport controls, the timeline (Cutscene/Timeline), an inspector for the selected key or event,
 	validation (Cutscene/Check) and the scene settings. The viewport preview (Cutscene/Preview) drives the Studio camera
-	and poses actor copies in Edit mode. Scene ids are permanent (saved as the "Scene:<id>" seen flag in player progress). ]]
+	and poses actor copies in Edit mode. Scene ids are permanent (saved as the "Scene:<id>" seen flag in player progress).
+	Playback holds the clock at a Wait while its actor walks, as the game does. ]]
 local RunService = game:GetService("RunService")
+local Selection = game:GetService("Selection")
 
 local Kit = require(script.Parent.Parent.Kit)
 local Form = require(script.Parent.Parent.Form)
@@ -31,12 +33,18 @@ local function playerPoint(def) return (def.Origin or Vector3.zero) + Vector3.ne
 local function speakerName(def)
 	return function(speaker)
 		local a = speaker and def.Actors and def.Actors[speaker]
-		return if a then D.npcName(a.Npc) else speaker
+		return if D.isPlayer(a) then "(player's name)" elseif a then D.npcName(a.Npc) else speaker
 	end
+end
+
+-- Actor states at scene time t (held: seconds of a Wait hold at t already played, during playback).
+local function actorsAt(def, t: number, h, held: number?)
+	return Eval.actors(def, t, h or homes(def), turnSpeed(), nil, { WaitLimit = D.defaults().WaitLimit, Held = held })
 end
 
 local function stopPlayback()
 	ui.playing = false
+	ui.hold = nil
 	if live.playConn then live.playConn:Disconnect() live.playConn = nil end
 	if live.playBtn then live.playBtn.Text = "Play" end
 end
@@ -45,19 +53,20 @@ local function refreshPreview()
 	local def = live.draft
 	if not def or not Preview.isActive() then return end
 	local h = live.homes or homes(def)
-	local states = Eval.actors(def, ui.t, h, turnSpeed())
+	local states = actorsAt(def, ui.t, h, ui.hold and ui.hold.Held)
 	local points = Eval.points(states)
 	points.Player = playerPoint(def)
 	local cf, fov = Eval.shot(def, ui.t, points, D.defaults().Fov)
 	local speaker, text = Eval.subtitle(def, ui.t, speakerName(def))
 	Preview.update(def, ui.t, states, cf, fov, speaker, text, { camera = ui.camera, id = live.id })
+	Preview.environment(Eval.env(def, ui.t), Eval.objects(def, ui.t))
 end
 
 local function refreshMarkers()
 	local def = live.draft
 	if not def then return Preview.markers(nil) end
 	local h = live.homes or homes(def)
-	local points = Eval.points(Eval.actors(def, ui.t, h, turnSpeed()))
+	local points = Eval.points(actorsAt(def, ui.t, h))
 	points.Player = playerPoint(def)
 	Preview.markers(def, ui.sel, h, points)
 end
@@ -83,7 +92,20 @@ local function startPlayback()
 		local d = live.draft
 		if not d then return stopPlayback() end
 		local dur = tonumber(d.Duration) or 0
+		if ui.hold then -- a Wait holds the clock while its actor walks (the other actors keep going)
+			ui.hold.Held += dt
+			if ui.hold.Held < ui.hold.Len then return refreshPreview() end
+			ui.hold = nil
+		end
 		local t = ui.t + dt
+		for _, e in d.Events or {} do
+			local len = live.holds and live.holds[e]
+			if len and len > 0 and e.T > last and e.T <= t then
+				t = e.T
+				ui.hold = { Held = 0, Len = len }
+				break
+			end
+		end
 		if Preview.isActive() then
 			for _, e in d.Events or {} do
 				if e.Sound ~= nil and e.T > last and e.T <= t then Preview.playSound(e.Sound, e.Volume) end
@@ -219,24 +241,31 @@ end
 
 local function actorOptions(def, withPlayer: boolean?)
 	local out = {}
-	for _, name in D.actorNames(def) do table.insert(out, { value = name, label = name .. "  (" .. D.npcName(def.Actors[name].Npc) .. ")" }) end
+	for _, name in D.actorNames(def) do table.insert(out, { value = name, label = name .. "  (" .. D.actorLabel(def.Actors[name]) .. ")" }) end
 	if withPlayer then table.insert(out, { value = "Player", label = "Player (the player's character)" }) end
 	return out
 end
 
-local KIND_FAMILY = { MoveTo = D.MOVE, Face = D.MOVE, Wait = D.MOVE, Play = D.ANIM, Stop = D.ANIM, Idle = D.ANIM, Vfx = { "Vfx", "Shake" }, Shake = { "Vfx", "Shake" } }
+local KIND_FAMILY = { MoveTo = D.MOVE, Face = D.MOVE, Wait = D.MOVE, Play = D.ANIM, Stop = D.ANIM, Idle = D.ANIM, Vfx = { "Vfx", "Shake" }, Shake = { "Vfx", "Shake" },
+	Env = D.ENV, Show = D.ENV, Hide = D.ENV }
+local ENV_LABELS = { ClockTime = "Clock time (0-24)", Brightness = "Brightness", Ambient = "Ambient", OutdoorAmbient = "Outdoor ambient", FogColor = "Fog color",
+	FogEnd = "Fog end (studs)", Density = "Density (0-1)", Haze = "Haze (0-10)", Color = "Color", Contrast = "Contrast", Saturation = "Saturation", TintColor = "Tint" }
 
 local function retype(e, kind: string, def)
-	local t, actor = e.T, D.actorOf(e)
+	local t, actor, path = e.T, D.actorOf(e), e.Show or e.Hide
 	table.clear(e)
 	e.T = t
-	if kind == "Wait" then
+	if kind == "Env" then
+		e.Env, e.Dur = { ClockTime = 18 }, 1
+	elseif kind == "Show" or kind == "Hide" then
+		e[kind] = path or "Workspace"
+	elseif kind == "Wait" then
 		e.Wait = actor
 	elseif table.find(D.MOVE, kind) or table.find(D.ANIM, kind) then
 		e.Actor, e.Do = actor, kind
 		if kind == "MoveTo" then e.Position = Vector3.zero end
 		if kind == "Face" then e.Target = "Player" end
-		if kind == "Play" then e.Animation = D.clips(def.Actors[actor] and def.Actors[actor].Npc)[1] or "Idle" end
+		if kind == "Play" then e.Animation = D.actorClips(def.Actors[actor])[1] or "Idle" end
 	elseif kind == "Vfx" then
 		e.Vfx, e.At = "Dust", Vector3.zero
 	elseif kind == "Shake" then
@@ -254,6 +283,37 @@ local function cameraFromView(key, def)
 		key.LookAt = D.round(cam.Position + cam.LookVector * dist - origin)
 	end
 	key.Fov = math.round(workspace.CurrentCamera.FieldOfView)
+end
+
+-- "r, g, b" (0-255) box for an optional Color3; empty removes it.
+local function colorRow(holder, label: string, tbl, key: string, ctx)
+	local line = Kit.hrow(Kit.row(holder, label), 4)
+	local c = tbl[key]
+	local text = if typeof(c) == "Color3" then ("%d, %d, %d"):format(math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255)) else ""
+	Kit.textbox(line, text, function(input)
+		if input == "" then
+			tbl[key] = nil
+		else
+			local r, g, b = input:match("^%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*$")
+			if not r then return ctx.rerender() end
+			tbl[key] = Color3.fromRGB(math.min(tonumber(r), 255), math.min(tonumber(g), 255), math.min(tonumber(b), 255))
+		end
+		ctx.dirty()
+		ctx.rerender()
+	end, { width = 120, placeholder = "r, g, b (unchanged)" })
+	if typeof(c) == "Color3" then Kit.new("Frame", { BackgroundColor3 = c, BorderSizePixel = 0, Size = UDim2.fromOffset(24, 24), Parent = line }) end
+end
+
+-- Fields of one Env table (or group): numbers through Form, colors through colorRow. Empty fields mean "unchanged".
+local function envFields(card, tbl, fields, ctx)
+	local schema = {}
+	for _, f in fields do
+		if f.kind == "number" then table.insert(schema, { key = f.key, label = ENV_LABELS[f.key] or f.key, kind = "number", optional = true, placeholder = "unchanged" }) end
+	end
+	Form.render(card, tbl, schema, ctx)
+	for _, f in fields do
+		if f.kind == "Color3" then colorRow(card, ENV_LABELS[f.key] or f.key, tbl, f.key, ctx) end
+	end
 end
 
 local function inspector(holder, def, ctx)
@@ -344,8 +404,10 @@ local function inspector(holder, def, ctx)
 		Form.render(card, ref, { { key = "Speed", label = "Speed (studs/s)", kind = "number", optional = true, min = 0.5, max = 40, placeholder = "6", rerender = true } }, fctx)
 		local arrive = live.arrivals and live.arrivals[ref]
 		if arrive then Kit.note(card, ("Arrives at %ss (%s)."):format(U.fmt(arrive, 2), D.timecode(arrive, D.fps(def)))) end
-		local set = def.Actors[actor] and D.animSet(def.Actors[actor].Npc)
-		if set and not table.find(D.clips(def.Actors[actor].Npc), "Walk") then Kit.note(card, ("The %s animation set has no Walk clip, so the NPC slides while idling."):format(set), P.warn) end
+		local a = def.Actors[actor]
+		if a and not D.isPlayer(a) and not table.find(D.actorClips(a), "Walk") then
+			Kit.note(card, ("The %s animation set has no Walk clip, so the walk borrows %s.Walk (Run from %d studs/s)."):format(D.actorSet(a), D.walkFallback(), D.RUN_SPEED))
+		end
 	elseif kind == "Face" then
 		local r = Kit.row(card, "Face")
 		local opts = { { value = "__point", label = "A point (below)" } }
@@ -357,14 +419,20 @@ local function inspector(holder, def, ctx)
 		end)
 		if ref.Target == nil then vec3Row(card, "Point", ref, "Position", fctx) end
 	elseif kind == "Wait" then
-		Kit.note(card, ("Holds the scene clock until this actor finishes walking (at most %ss). The preview finishes the walk at once instead."):format(D.defaults().WaitLimit))
+		local hold = live.holds and live.holds[ref]
+		Kit.note(card, ("Holds the scene clock until this actor finishes walking (at most %ss); the camera and later events wait, other actors keep moving.%s"):format(
+			D.defaults().WaitLimit, if hold then (" Here it holds %ss."):format(U.fmt(hold, 2)) else " Here the actor isn't walking, so it doesn't hold."))
 	elseif kind == "Play" then
-		local npc = def.Actors[actor] and def.Actors[actor].Npc
+		local a = def.Actors[actor]
+		local clips = D.actorClips(a)
+		if type(ref.Animation) == "string" and not table.find(clips, ref.Animation) then clips = table.clone(clips) table.insert(clips, 1, ref.Animation) end
 		Form.render(card, ref, {
-			{ key = "Animation", label = "Clip", kind = "enum", options = function() return D.clips(npc) end, rerender = true },
+			{ key = "Animation", label = "Clip", kind = "enum", options = function() return clips end, rerender = true },
+			{ key = "Animation", label = "Or Set.Clip", kind = "string", placeholder = "Villager.Shrug", rerender = true },
 			{ key = "Loop", label = "Loop", kind = "bool", optional = true, rerender = true },
 		}, fctx)
-		Kit.note(card, ("Clips come from the actor's animation set (%s). The clip plays until the next Play, Stop or Idle for this actor."):format(D.animSet(npc)))
+		Kit.note(card, ("Clips come from the actor's animation set (%s)%s, or any set as Set.Clip. The clip plays until the next Play, Stop or Idle for this actor."):format(
+			D.actorSet(a), if D.isPlayer(a) then "; in game the player's current weapon set" else ""))
 	elseif kind == "Stop" then
 		Kit.note(card, "Stops the actor's scripted clip (keeps walking and facing).")
 	elseif kind == "Idle" then
@@ -402,6 +470,40 @@ local function inspector(holder, def, ctx)
 			{ key = "Frequency", label = "Frequency", kind = "number", optional = true, min = 0, placeholder = "14" },
 			{ key = "Decay", label = "Decay", kind = "number", optional = true, min = 0, placeholder = "0.5" },
 		}, fctx)
+	elseif kind == "Env" then
+		if type(ref.Env) ~= "table" then ref.Env = {} end
+		Form.render(card, ref, {
+			{ key = "Dur", label = "Blend over (s)", kind = "number", optional = true, min = 0, placeholder = "0 (instant)" },
+			{ key = "Ease", label = "Ease", kind = "enum", allowEmpty = true, emptyLabel = "(Sine)", options = function() return D.EASES end },
+		}, fctx)
+		envFields(card, ref.Env, D.ENV_FIELDS, fctx)
+		for _, g in D.ENV_GROUPS do
+			local sub = Kit.card(card, g.key)
+			local group = ref.Env[g.key] or {}
+			local gctx = table.clone(fctx)
+			gctx.dirty = function()
+				ref.Env[g.key] = if next(group) then group else nil
+				fctx.dirty()
+			end
+			envFields(sub, group, g.fields, gctx)
+		end
+		Kit.note(card, "Only this player's view changes, blended over their graphics settings, and everything goes back when the scene ends (finished, skipped or cancelled). Later Env events blend on top of earlier ones. The grade shows only with Color grading on.")
+	elseif kind == "Show" or kind == "Hide" then
+		Form.render(card, ref, { { key = kind, label = "Object path", kind = "string", placeholder = "Workspace.Props.Gate", rerender = true } }, fctx)
+		local line = Kit.hrow(card, 4)
+		Kit.button(line, "Use selection", function()
+			local sel = Selection:Get()[1]
+			if not sel then return ctx.error("Select the object in the Explorer first") end
+			ref[kind] = sel:GetFullName()
+			fctx.dirty()
+			ctx.rerender()
+		end)
+		Kit.button(line, "Select it", function()
+			local inst = type(ref[kind]) == "string" and D.resolve(ref[kind])
+			if inst then Selection:Set({ inst }) else ctx.error("Nothing at " .. tostring(ref[kind])) end
+		end)
+		Kit.note(card, if kind == "Hide" then "Hides the object for this player only (no collisions, effects off) until the scene ends."
+			else "Shows the object for this player until the scene ends: a Workspace object's invisible parts get their ShownTransparency attribute (or 0); an object kept in ReplicatedStorage is shown as a local copy. Names in the path must be unique among their siblings.")
 	else
 		Kit.note(card, "Unknown event, kept as is: " .. table.concat(U.keys(ref), ", "), P.warn)
 	end
@@ -439,7 +541,7 @@ local function itemsFor(def, rowIds)
 					if o.Actor == e.Actor and (o.Do == "Play" or o.Do == "Stop" or o.Do == "Idle") then stop = tonumber(o.T) or stop break end
 				end
 				local a = def.Actors and def.Actors[e.Actor]
-				local len = a and not e.Loop and D.clipLengths[D.animSet(a.Npc) .. "/" .. tostring(e.Animation)]
+				local len = a and not e.Loop and D.clipLengths[D.actorSet(a) .. "/" .. tostring(e.Animation)]
 				if len then stop = math.min(stop, t + len) end
 				item.dur, item.text = math.max(stop - t, 0.05), tostring(e.Animation) .. (if e.Loop then " (loop)" else "")
 			elseif k == "Text" then
@@ -454,7 +556,13 @@ local function itemsFor(def, rowIds)
 			elseif k == "Face" then
 				item.text = "face " .. (if e.Target then tostring(e.Target) else "point")
 			elseif k == "Wait" then
-				item.text = "wait"
+				local hold = live.holds and live.holds[e]
+				item.text = if hold then ("wait (holds %ss)"):format(U.fmt(hold, 1)) else "wait"
+			elseif k == "Env" then
+				item.dur = tonumber(e.Dur) or 0
+				item.text = "env " .. table.concat(U.keys(type(e.Env) == "table" and e.Env or {}), ", ")
+			elseif k == "Show" or k == "Hide" then
+				item.text = k:lower() .. " " .. (tostring(e[k]):match("([^%.]+)$") or "")
 			else
 				item.text = k:lower()
 			end
@@ -476,13 +584,12 @@ local function addAt(def, rowId: string)
 	else
 		local actor = rowId:match("^%a+:(.+)$")
 		if rowId:find("^move:") then
-			local states = Eval.actors(def, t, homes(def), turnSpeed())
-			local s = states[actor]
+			local s = actorsAt(def, t)[actor]
 			local from = if s then s.CFrame.Position else origin
 			local fwd = if s then s.CFrame.LookVector else Vector3.new(0, 0, -1)
 			new = { T = t, Actor = actor, Do = "MoveTo", Position = D.round(from + fwd * 8 - origin) }
 		elseif rowId:find("^anim:") then
-			local clips = D.clips(def.Actors[actor] and def.Actors[actor].Npc)
+			local clips = D.actorClips(def.Actors[actor])
 			local pick = clips[1]
 			for _, c in clips do if c ~= "Idle" then pick = c break end end
 			new = { T = t, Actor = actor, Do = "Play", Animation = pick or "Idle" }
@@ -492,6 +599,8 @@ local function addAt(def, rowId: string)
 			new = { T = t, Sound = D.sounds()[1] or "Slam" }
 		elseif rowId == "vfx" then
 			new = { T = t, Vfx = "Dust", At = Vector3.zero }
+		elseif rowId == "env" then
+			new = { T = t, Env = { ClockTime = 18 }, Dur = 1 }
 		end
 		if not new then return end
 		def.Events = def.Events or {}
@@ -563,8 +672,29 @@ local function settings(holder, def, ctx)
 	end)
 	section(holder, "actors", "Actors  (" .. U.count(def.Actors) .. ")", function(card)
 		def.Actors = def.Actors or {}
+		local hasPlayer = false
 		for _, name in D.actorNames(def) do
 			local a = def.Actors[name]
+			if D.isPlayer(a) then
+				hasPlayer = true
+				local sub = Kit.card(card, name .. "  (the player)", {
+					{ "Rename", function()
+						Kit.prompt("Rename actor " .. name, "New actor name (events, camera aims and speakers follow):", name, actorName(def, name), function(new)
+							if new == name then return end
+							renameActor(def, name, new)
+							fctx.dirty()
+							ctx.rerender()
+						end)
+					end },
+					{ "Remove", function()
+						def.Actors[name] = nil
+						fctx.dirty()
+						ctx.rerender()
+					end, "danger" },
+				})
+				Kit.note(sub, ("A copy of the player's character that this scene moves and animates (the real one is hidden and locked meanwhile). It starts where the player stands when the scene begins; the preview puts a generic rig at the origin and uses the %s set."):format(D.PLAYER_SET))
+				continue
+			end
 			local sub = Kit.card(card, name, {
 				{ "Rename", function()
 					Kit.prompt("Rename actor " .. name, "New actor name (events, camera aims and speakers follow):", name, actorName(def, name), function(new)
@@ -592,7 +722,8 @@ local function settings(holder, def, ctx)
 			Kit.note(sub, ("%s · animation set %s · %s"):format(D.npcName(a.Npc), D.animSet(a.Npc),
 				if m then "starts at its marker" else "<font color='#e6a028'>no marker in Workspace (place it in the NPCs tab)</font>"))
 		end
-		Kit.button(Kit.hrow(card), "+ Add actor", function()
+		local addRow = Kit.hrow(card)
+		Kit.button(addRow, "+ Add actor", function()
 			local npcs = ctx.refs.npcs()
 			if #npcs == 0 then return ctx.error("No NPCs in NPCConfig") end
 			Kit.prompt("Add actor", "Actor name used in this scene (e.g. Elder):", "", actorName(def), function(name)
@@ -601,7 +732,16 @@ local function settings(holder, def, ctx)
 				ctx.rerender()
 			end)
 		end)
-		Kit.note(card, "Actors are NPCs the scene directs. Each starts where its NPC stands in the world, and only this player sees it move. The player can't be moved or animated by a scene yet; use Player as a camera or face target.")
+		if not hasPlayer then
+			Kit.button(addRow, "+ Add the player", function()
+				Kit.prompt("Add the player as an actor", "Actor name used in this scene (e.g. Hero):", "Hero", actorName(def), function(name)
+					def.Actors[name] = { Player = true }
+					fctx.dirty()
+					ctx.rerender()
+				end)
+			end)
+		end
+		Kit.note(card, "Actors are NPCs the scene directs, plus optionally the player. Each NPC starts where it stands in the world, and only this player sees it move. Player (the reserved name) still means the real character as a camera or face target.")
 	end)
 	section(holder, "playback", "Playback and skip", function(card)
 		Form.render(card, def, {
@@ -689,7 +829,7 @@ function Tab.render(holder, draft, ctx)
 	if ui.id ~= ctx.id then Tab.onSelect(ctx.id) end
 	D.sort(draft)
 	live.homes = homes(draft)
-	live.arrivals = Eval.arrivals(draft, live.homes, turnSpeed())
+	live.arrivals, live.holds = Eval.arrivals(draft, live.homes, turnSpeed(), D.defaults().WaitLimit)
 	if live.timeline then live.timeline.destroy() end
 	local fps = D.fps(draft)
 	local duration = tonumber(draft.Duration) or 0

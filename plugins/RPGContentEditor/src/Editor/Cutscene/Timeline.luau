@@ -23,6 +23,7 @@ local ROW_COLORS = {
 	dialogue = Color3.fromRGB(110, 200, 120),
 	audio = Color3.fromRGB(70, 200, 200),
 	vfx = Color3.fromRGB(240, 90, 80),
+	env = Color3.fromRGB(230, 200, 70),
 	other = Color3.fromRGB(150, 150, 150),
 }
 Timeline.ROW_COLORS = ROW_COLORS

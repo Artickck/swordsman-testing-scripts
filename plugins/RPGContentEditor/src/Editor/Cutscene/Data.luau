@@ -1,7 +1,8 @@
 --[[ Cutscene data helpers for the Cutscenes tab. Scenes live in the runtime's own format, ReplicatedStorage.Shared.Config.
 	SceneConfig.Scenes[id] (SceneService / SceneController), so the editor writes nothing the game has to convert. Editor-only
 	keys the runtime ignores: Description, Fps. Track layout: Camera keys, then per actor a move row (MoveTo/Face/Wait) and an
-	animation row (Play/Stop/Idle), then Dialogue (Text), Audio (Sound) and VFX (Vfx/Shake). ]]
+	animation row (Play/Stop/Idle), then Dialogue (Text), Audio (Sound), VFX (Vfx/Shake) and Environment (Env/Show/Hide).
+	An actor is an NPC ({ Npc }) or the player's stand-in ({ Player = true }, previewed on a generic R15 rig). ]]
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 
@@ -18,6 +19,19 @@ D.LOCKS = { "Move", "Jump", "Dodge", "Slide", "Attack", "Block", "Spells", "Inve
 D.TRIGGERS = { "ZoneEnter", "ZoneLeave", "Interact", "Talk", "QuestComplete", "Discover", "EncounterClear", "SceneComplete" }
 D.EASES = { "Sine", "Quad", "Cubic", "Quart", "Quint", "Exponential", "Circular", "Linear", "Back", "Elastic", "Bounce" }
 D.FPS = 30
+D.ENV = { "Env", "Show", "Hide" }
+-- Env fields the runtime accepts (SceneService): top level, then Atmosphere / Grade groups. kind: number | Color3
+D.ENV_FIELDS = {
+	{ key = "ClockTime", kind = "number" }, { key = "Brightness", kind = "number" }, { key = "Ambient", kind = "Color3" },
+	{ key = "OutdoorAmbient", kind = "Color3" }, { key = "FogColor", kind = "Color3" }, { key = "FogEnd", kind = "number" },
+}
+D.ENV_GROUPS = {
+	{ key = "Atmosphere", fields = { { key = "Density", kind = "number" }, { key = "Haze", kind = "number" }, { key = "Color", kind = "Color3" } } },
+	{ key = "Grade", fields = { { key = "Brightness", kind = "number" }, { key = "Contrast", kind = "number" }, { key = "Saturation", kind = "number" },
+		{ key = "TintColor", kind = "Color3" } } },
+}
+D.PLAYER_SET = "Unarmed" -- clips listed and previewed for the player actor (in game: the player's current weapon set)
+D.RUN_SPEED = 12 -- NpcAnimator: Run clip from this speed
 
 function D.cfg() return Store.get("SceneConfig") or { Scenes = {} } end
 function D.scenes() return D.cfg().Scenes or {} end
@@ -55,6 +69,9 @@ function D.kind(e): string
 	if e.Sound ~= nil then return "Sound" end
 	if e.Vfx ~= nil then return "Vfx" end
 	if e.Shake ~= nil then return "Shake" end
+	if e.Env ~= nil then return "Env" end
+	if e.Show ~= nil then return "Show" end
+	if e.Hide ~= nil then return "Hide" end
 	return "Unknown"
 end
 
@@ -69,6 +86,7 @@ function D.rowOf(e): string
 	if k == "Text" then return "dialogue" end
 	if k == "Sound" then return "audio" end
 	if k == "Vfx" or k == "Shake" then return "vfx" end
+	if table.find(D.ENV, k) then return "env" end
 	return "other"
 end
 
@@ -85,6 +103,7 @@ function D.rows(def)
 	table.insert(out, { id = "dialogue", label = "Dialogue" })
 	table.insert(out, { id = "audio", label = "Audio" })
 	table.insert(out, { id = "vfx", label = "VFX" })
+	table.insert(out, { id = "env", label = "Environment" })
 	local other = false
 	for _, e in def.Events or {} do
 		if D.rowOf(e) == "other" or (D.actorOf(e) and not (def.Actors or {})[D.actorOf(e)]) then other = true end
@@ -138,14 +157,63 @@ function D.clipFolder(set: string): Folder?
 	return anims and anims:FindFirstChild(set)
 end
 
-function D.clips(npcId: string?): { string }
+local function clipsOf(set: string): { string }
 	local out = {}
-	local f = D.clipFolder(D.animSet(npcId))
+	local f = D.clipFolder(set)
 	for _, a in (f and f:GetChildren()) or {} do
 		if a:IsA("Animation") then table.insert(out, a.Name) end
 	end
 	table.sort(out)
 	return out
+end
+
+function D.clips(npcId: string?): { string }
+	return clipsOf(D.animSet(npcId))
+end
+
+function D.isPlayer(actor): boolean
+	return type(actor) == "table" and actor.Player == true
+end
+
+function D.actorSet(actor): string
+	return if D.isPlayer(actor) then D.PLAYER_SET else D.animSet(type(actor) == "table" and actor.Npc or nil)
+end
+
+function D.actorClips(actor): { string }
+	return clipsOf(D.actorSet(actor))
+end
+
+function D.actorLabel(actor): string
+	return if D.isPlayer(actor) then "the player" else D.npcName(type(actor) == "table" and actor.Npc or nil)
+end
+
+-- A Play clip resolves: the actor's own set, or "Set.Clip" from any set.
+function D.clipExists(actor, name: string): boolean
+	local set, clip = name:match("^(.-)%.(.+)$")
+	if set then
+		local f = D.clipFolder(set)
+		return f ~= nil and f:FindFirstChild(clip) ~= nil
+	end
+	return table.find(D.actorClips(actor), name) ~= nil
+end
+
+-- The set MoveTo borrows Walk/Run from when the actor's own set has none (AnimationConfig.UnarmedSet).
+function D.walkFallback(): string
+	local cfg = Store.get("AnimationConfig")
+	return (cfg and cfg.UnarmedSet) or "Unarmed"
+end
+
+-- The object a Show/Hide path names, resolved the way SceneController does (first child of each name).
+function D.resolve(path: string): Instance?
+	local inst: Instance? = game
+	for name in path:gmatch("[^%.]+") do inst = inst and inst:FindFirstChild(name) end
+	return if inst ~= game then inst else nil
+end
+
+-- Generic R15 rig for previewing the player actor.
+function D.playerRig(): Model?
+	local npcs = ServerStorage:FindFirstChild("NPCs")
+	return (ServerStorage:FindFirstChild("AnimRigBody") or (npcs and npcs:FindFirstChild("Villager"))) :: Model?
 end
 
 function D.template(npcId: string?): Model?

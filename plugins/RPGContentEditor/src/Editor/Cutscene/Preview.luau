@@ -1,21 +1,28 @@
 --[[ Studio viewport preview for the Cutscenes tab (Edit mode, nothing saved with the place). While on it:
 	- drives workspace.CurrentCamera along the camera keys (restored exactly when preview turns off),
-	- poses copies of each actor's NPC template (painted like NPCService does) with Animator:StepAnimations, so clips show
-	  without pressing Play,
+	- poses copies of each actor's NPC template (painted like NPCService does; the player actor on a generic R15 rig) with
+	  Animator:StepAnimations, so clips show without pressing Play (walks borrow the fallback set's Walk/Run like the game),
+	- applies Env events to Lighting / Atmosphere / the base grade and Hide events (LocalTransparencyModifier) to the edit
+	  view, outlining Show targets; all put back when preview stops (turn preview off before saving the place),
 	- draws letterbox bars and the current subtitle over the viewport, and in-world markers for camera keys, walk targets
 	  and VFX points (adornments in CoreGui).
 	Actor copies and the position handle sit in a Workspace folder with Archivable = false: never saved or published, and
 	removed when preview stops, the scene closes or the plugin unloads. ]]
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
 local Selection = game:GetService("Selection")
 local SoundService = game:GetService("SoundService")
 
+local Store = require(script.Parent.Parent.Store)
 local D = require(script.Parent.Data)
 
 local Preview = {}
 Preview.FOLDER = "RPGContentEditorCutscenePreview"
 local state = { active = false, saved = nil, actors = {}, sceneKey = nil, pick = nil }
+local envSaved: { [Instance]: { [string]: any } } = {} -- original values of everything the Env preview changed
+local hiddenSaved: { [Instance]: number } = {} -- original LocalTransparencyModifier of parts a Hide preview covers
+local showMarks: { [string]: Instance } = {}
 local gui: Folder? = nil
 local overlay: ScreenGui? = nil
 local markerFolder: Folder? = nil
@@ -27,6 +34,7 @@ local COLORS = {
 	Vfx = Color3.fromRGB(240, 80, 80),
 	Origin = Color3.fromRGB(235, 235, 235),
 	Selected = Color3.fromRGB(255, 255, 120),
+	Env = Color3.fromRGB(230, 200, 70),
 }
 Preview.COLORS = COLORS
 
@@ -83,6 +91,85 @@ local function buildOverlay(): ScreenGui
 	return g
 end
 
+local function restoreEnv()
+	for inst, props in envSaved do
+		for prop, value in props do pcall(function() (inst :: any)[prop] = value end) end
+	end
+	table.clear(envSaved)
+	for inst, value in hiddenSaved do
+		if inst.Parent then inst.LocalTransparencyModifier = value end
+	end
+	table.clear(hiddenSaved)
+	for _, mark in showMarks do mark:Destroy() end
+	table.clear(showMarks)
+end
+
+local function envTargets(): { [string]: Instance? }
+	local gcfg = Store.get("GraphicsConfig")
+	return { Atmosphere = Lighting:FindFirstChildOfClass("Atmosphere"), Grade = Lighting:FindFirstChild((gcfg and gcfg.BaseGradeName) or "BaseGrade") }
+end
+
+-- Env layers (Eval.env) blended over the edit view's own values, and Show/Hide states (Eval.objects).
+function Preview.environment(layers, objects)
+	if not state.active then return end
+	local targets = envTargets()
+	local want: { [Instance]: { [string]: any } } = {}
+	local function layer(inst: Instance?, list, fields, alpha: number)
+		if not inst or type(list) ~= "table" then return end
+		for _, f in fields do
+			local target = list[f.key]
+			if typeof(target) ~= (if f.kind == "Color3" then "Color3" else "number") then continue end
+			envSaved[inst] = envSaved[inst] or {}
+			if envSaved[inst][f.key] == nil then envSaved[inst][f.key] = (inst :: any)[f.key] end
+			want[inst] = want[inst] or {}
+			local from = if want[inst][f.key] ~= nil then want[inst][f.key] else envSaved[inst][f.key]
+			want[inst][f.key] = if type(from) == "number" then from + (target - from) * alpha else from:Lerp(target, alpha)
+		end
+	end
+	for _, l in layers do
+		layer(Lighting, l.Env, D.ENV_FIELDS, l.Alpha)
+		for _, g in D.ENV_GROUPS do layer(targets[g.key], l.Env[g.key], g.fields, l.Alpha) end
+	end
+	for inst, props in envSaved do
+		for prop, value in props do
+			local v = if want[inst] and want[inst][prop] ~= nil then want[inst][prop] else value
+			pcall(function() (inst :: any)[prop] = v end)
+		end
+	end
+	local hide = {}
+	for path, mode in objects do
+		local inst = D.resolve(path)
+		if not inst then continue end
+		if mode == "Hide" and inst:IsDescendantOf(workspace) then
+			local all = inst:GetDescendants()
+			table.insert(all, inst)
+			for _, d in all do
+				if d:IsA("BasePart") or d:IsA("Decal") then
+					hide[d] = true
+					if hiddenSaved[d] == nil then hiddenSaved[d] = d.LocalTransparencyModifier end
+					d.LocalTransparencyModifier = 1
+				end
+			end
+		elseif mode == "Show" and not showMarks[path] and (inst:IsA("PVInstance")) then
+			local h = Instance.new("Highlight")
+			h.Adornee = inst
+			h.FillColor, h.OutlineColor, h.FillTransparency = COLORS.Env, COLORS.Env, 0.6
+			h.Archivable = false
+			h.Parent = guiFolder()
+			showMarks[path] = h
+		end
+	end
+	for d, value in hiddenSaved do
+		if not hide[d] then
+			if d.Parent then d.LocalTransparencyModifier = value end
+			hiddenSaved[d] = nil
+		end
+	end
+	for path, mark in showMarks do
+		if objects[path] ~= "Show" then mark:Destroy() showMarks[path] = nil end
+	end
+end
+
 local function clearActors()
 	for _, a in state.actors do
 		for _, track in a.tracks do pcall(function() track:Stop(0) track:Destroy() end) end
@@ -107,6 +194,7 @@ function Preview.stop()
 	state.active = false
 	clearActors()
 	if overlay then overlay.Enabled = false end
+	restoreEnv()
 	local cam = workspace.CurrentCamera
 	if state.saved then
 		cam.CFrame, cam.FieldOfView, cam.Focus = state.saved.CFrame, state.saved.Fov, state.saved.Focus
@@ -122,24 +210,28 @@ function Preview.shutdown()
 	if world then world:Destroy() world = nil end
 end
 
+-- name: a clip of the actor's set or "Set.Clip".
 local function track(a, name: string): AnimationTrack?
 	if a.tracks[name] then return a.tracks[name] end
-	local folder = D.clipFolder(a.set)
-	local clip = folder and folder:FindFirstChild(name)
+	local set, clipName = name:match("^(.-)%.(.+)$")
+	local folder = D.clipFolder(set or a.set)
+	local clip = folder and folder:FindFirstChild(clipName or name)
 	if not (clip and clip:IsA("Animation")) then return nil end
 	local ok, t = pcall(function() return a.animator:LoadAnimation(clip) end)
 	if not ok then return nil end
 	a.tracks[name] = t
+	a.names[t] = name
 	return t
 end
 
-local function buildActor(name: string, npcId: string)
-	local template = D.template(npcId)
+local function buildActor(name: string, actor)
+	local npcId = actor.Npc
+	local template = if D.isPlayer(actor) then D.playerRig() else D.template(npcId)
 	if not template then return nil end
 	local model = template:Clone() :: Model
 	model.Name = "Preview_" .. name
 	model.Archivable = false
-	local def = D.npcDef(npcId)
+	local def = not D.isPlayer(actor) and D.npcDef(npcId)
 	local look = ReplicatedStorage:FindFirstChild("Shared") and ReplicatedStorage.Shared:FindFirstChild("NpcLook")
 	if look and def then pcall(function() require(look).Paint(model, def) end) end
 	for _, p in model:GetDescendants() do
@@ -155,20 +247,23 @@ local function buildActor(name: string, npcId: string)
 	if humanoid then humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None end
 	local animator = humanoid and (humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator", humanoid))
 	model.Parent = worldFolder()
-	return { model = model, root = root, animator = animator, set = D.animSet(npcId), tracks = {}, npc = npcId }
+	return { model = model, root = root, animator = animator, set = D.actorSet(actor), tracks = {}, names = {}, npc = npcId }
 end
 
 -- Rebuilds the actor copies when the scene's cast changes.
 local function syncActors(def)
 	local parts = {}
-	for _, name in D.actorNames(def) do table.insert(parts, name .. "=" .. tostring(def.Actors[name].Npc)) end
+	for _, name in D.actorNames(def) do
+		local a = def.Actors[name]
+		table.insert(parts, name .. "=" .. (if D.isPlayer(a) then "<player>" else tostring(type(a) == "table" and a.Npc)))
+	end
 	local key = table.concat(parts, ";")
 	if key == state.sceneKey then return end
 	clearActors()
 	state.sceneKey = key
 	for name, a in def.Actors or {} do
-		if type(a) == "table" and D.npcDef(a.Npc) then
-			local built = buildActor(name, a.Npc)
+		if D.isPlayer(a) or (type(a) == "table" and D.npcDef(a.Npc)) then
+			local built = buildActor(name, a)
 			if built then state.actors[name] = built end
 		end
 	end
@@ -184,7 +279,9 @@ local function pose(a, s, t: number)
 	local idle = track(a, "Idle")
 	if idle then want[idle] = { time = t, loop = true, prio = Enum.AnimationPriority.Idle } end
 	if s.Moving then
-		local walk = track(a, "Walk")
+		local gait = if (s.Speed or 6) >= D.RUN_SPEED then "Run" else "Walk"
+		local fallback = D.walkFallback() .. "."
+		local walk = track(a, gait) or track(a, "Walk") or track(a, fallback .. gait) or track(a, fallback .. "Walk")
 		if walk then want[walk] = { time = t, loop = true, prio = Enum.AnimationPriority.Movement } end
 	end
 	if s.Anim then
@@ -206,7 +303,7 @@ local function pose(a, s, t: number)
 			tr:AdjustSpeed(0)
 			local len = tr.Length
 			tr.TimePosition = if len > 0 and w.loop then w.time % len else w.time
-			if len > 0 then D.clipLengths[a.set .. "/" .. tr.Animation.Name] = len end
+			if len > 0 then D.clipLengths[a.set .. "/" .. a.names[tr]] = len end
 		elseif tr.IsPlaying then
 			tr:Stop(0)
 		end
