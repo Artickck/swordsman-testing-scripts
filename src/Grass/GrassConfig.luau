@@ -8,21 +8,26 @@ return {
 	Quality = "High", -- "High" | "Medium" | "Low" | "Auto" (Auto reads the player's graphics level)
 
 	Tiers = {
-		High = { UpdateHz = 60, RadiusScale = 1, DrawDistance = 220, InfluenceDistance = 140, MaxInfluencers = 12, DensityScale = 1 },
-		Medium = { UpdateHz = 30, RadiusScale = 0.85, DrawDistance = 160, InfluenceDistance = 90, MaxInfluencers = 6, DensityScale = 0.75 },
-		Low = { UpdateHz = 20, RadiusScale = 0.7, DrawDistance = 110, InfluenceDistance = 50, MaxInfluencers = 3, DensityScale = 0.5 },
+		High = { UpdateHz = 60, RadiusScale = 1, DrawDistance = 180, InfluenceDistance = 140, MaxInfluencers = 12, DensityScale = 1, WindRadius = 36 },
+		Medium = { UpdateHz = 30, RadiusScale = 0.85, DrawDistance = 130, InfluenceDistance = 90, MaxInfluencers = 6, DensityScale = 0.75, WindRadius = 26 },
+		Low = { UpdateHz = 20, RadiusScale = 0.7, DrawDistance = 90, InfluenceDistance = 50, MaxInfluencers = 3, DensityScale = 0.5, WindRadius = 0 },
 	},
 
-	-- Shared clump meshes, built once per client with EditableMesh (Game Settings > Security > Mesh/Image APIs).
+	-- Shared clump meshes and the painted texture (EditableImage needs Game Settings > Security > Mesh/Image APIs).
 	Clump = {
+		-- uploaded clump meshes { { Id = number, Offset = Vector3 } }; nil = build them on the client from the values below
+		-- (v1 uploads, before the smooth/wavy pass, are kept in ServerStorage.Backup_Grass.GrassConfig_PreSmooth)
+		Meshes = nil,
 		Variants = 6,
-		Blades = { 22, 30 },
-		Height = { 1.9, 2.9 },
-		Width = { 0.09, 0.15 },
-		Spread = 0.85, -- blade root scatter radius
-		Lean = 0.35, -- natural outward curve at the tip
-		Segments = 2,
-		BaseShade = 0.55, -- vertex ambient occlusion toward the root (colour comes from the texture)
+		Blades = { 9, 13 },
+		Height = { 1.5, 2.3 },
+		Width = { 0.22, 0.34 },
+		Spread = 0.7, -- blade root scatter radius
+		Lean = 0.55, -- natural outward arc toward the tip
+		Wave = 0.12, -- S-curve along each blade, as a share of its height
+		NormalUp = 0.5, -- how far blade normals point up; higher = softer, more even shading
+		Segments = 3,
+		BaseShade = 0.65, -- root darkening, baked into the painted texture
 		TipShade = 1.0,
 		Scale = { 0.85, 1.15 },
 		Sink = 0.3, -- studs pushed into the ground so slopes never show a floating base
@@ -31,9 +36,14 @@ return {
 	Texture = { Size = 128 }, -- painted at load from the grass colour; 4 blade styles side by side
 
 	Placement = {
-		Density = 0.42, -- clumps per square stud (an area's "Density" attribute overrides)
+		Density = 0.28, -- clumps per square stud (an area's "Density" attribute overrides)
+		PatchScale = 16, -- studs across a typical grass patch
+		PatchFill = 0.5, -- higher = more ground covered
+		PatchContrast = 1.8, -- higher = sharper patch edges and more bare ground
+		UnloadMargin = 48, -- studs past the draw distance before a tile's grass is destroyed
 		Materials = { Grass = true, LeafyGrass = true },
 		MaxSlope = 38,
+		EdgeFade = 8, -- studs over which grass thins and shortens toward an area's edge
 		ChunkSize = 32,
 		CellSize = 4,
 		BuildBudget = 400, -- clumps generated per frame while loading
@@ -52,6 +62,17 @@ return {
 	ModeBlend = 10, -- per second; smooths radius/strength between modes
 	AirFade = 4, -- studs above the grass where a jumping body stops pushing
 
+	-- Rolling wind waves on clumps near the camera (tier WindRadius). Angles add to the push bend.
+	Wind = {
+		Dir = Vector3.new(1, 0, 0.4), -- blowing toward
+		Strength = rad(10), -- lean at the crest of a gust
+		Calm = 0.3, -- share of Strength kept between gusts
+		WaveLength = 28, -- studs between gust crests
+		Speed = 1.7, -- radians per second the waves travel
+		Flutter = rad(3), -- small per-clump wobble
+		FlutterSpeed = 3.2,
+	},
+
 	Bend = {
 		MaxAngle = rad(60),
 		PushStiffness = 180,
@@ -61,5 +82,5 @@ return {
 		SleepAngle = 0.01,
 	},
 
-	Color = Color3.fromHex("7a9c3c"), -- default; ReplicatedStorage.WorldColors.GrassClumps overrides
+	Color = Color3.fromHex("6a9a4a"), -- default; ReplicatedStorage.WorldColors.GrassClumps overrides
 }

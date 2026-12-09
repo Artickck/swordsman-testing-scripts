@@ -16,7 +16,8 @@ local AREA_TAG = "GrassArea"
 local INFLUENCER_TAG = "GrassInfluencer"
 local UP = Vector3.yAxis
 
-local tier
+local tier, tierName
+local running = false
 local root -- Workspace.GrassClient, local only
 local variants = {} -- { Part, Offset, Mesh }
 local clumpColor = Config.Color
@@ -24,11 +25,16 @@ local clumpColor = Config.Color
 -- clump data, parallel arrays
 local count = 0
 local part, groundPos, yaw, offset, stiff, bx, bz, vx, vz, chunkOf = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local rest = {} -- yaw * mesh offset, so a pose is one quaternion CFrame times this
+local cellOf = {} -- clump index -> cell key
+local free = {} -- indices of unloaded clumps, reused before count grows
 local cells = {} -- cellKey -> { clump indices }
 local chunks = {} -- chunkKey -> { Folder, Center, Visible, Ids }
 local active = {} -- clump index -> true
 local tx, tz = {}, {}
 local touched = {}
+local windSet, windTime = {}, 0 -- clump index -> fade (0..1) for clumps swaying near the camera
+local windDir = Config.Wind.Dir.Unit
 
 local influencerState = {} -- body -> { Radius, Strength, Forward, Trail }
 local stats = { StepMs = 0, Active = 0, Moved = 0 }
@@ -49,36 +55,50 @@ end
 local texture -- shared EditableImage, 4 blade styles side by side, repainted when the grass colour changes
 local STRAW = Color3.fromHex("b9a66b")
 -- hue shift, saturation, value, how far the tip dries toward straw
-local STYLES = { { 0, 1, 1, 0 }, { -0.02, 0.92, 1.1, 0.2 }, { 0.02, 1.05, 0.9, 0 }, { -0.035, 0.85, 1.06, 0.3 } }
+local STYLES = { { 0, 1, 1, 0 }, { -0.015, 0.9, 1.04, 0.12 }, { 0.03, 1, 0.86, 0 }, { -0.03, 0.85, 0.98, 0.18 } }
 
 local function paintTexture()
 	local size = Config.Texture.Size
 	local buf = buffer.create(size * size * 4)
 	local h0, s0, v0 = clumpColor:ToHSV()
-	local rng = Random.new(5)
+	local c = Config.Clump
 	local colW = size // #STYLES
-	local streak = {}
-	for x = 0, size - 1 do streak[x] = rng:NextNumber(-1, 1) end
 	for y = 0, size - 1 do
 		local t = 1 - y / (size - 1) -- 0 at the root (bottom row), 1 at the tip
+		local shade = math.clamp(lerp(c.BaseShade, c.TipShade, t), 0, 1) -- root darkening, baked so uploaded meshes need no vertex colours
 		for x = 0, size - 1 do
 			local col = math.min(x // colW, #STYLES - 1)
 			local st = STYLES[col + 1]
 			local u = (x - col * colW + 0.5) / colW
 			local mid = 1 - math.abs(u - 0.5) * 2 -- 1 on the midrib, 0 at the edges
 			local h = (h0 + st[1] - 0.03 * t) % 1
-			local s = math.clamp(s0 * st[2] * (1 - 0.15 * t), 0, 1)
-			local v = math.clamp(v0 * st[3] * (0.95 + 0.3 * t) * (0.9 + 0.12 * mid) * (1 + 0.07 * streak[x]) * (1 + rng:NextNumber(-0.03, 0.03)), 0, 1)
-			local c = Color3.fromHSV(h, s, v)
-			if st[4] > 0 then c = c:Lerp(STRAW, st[4] * math.clamp((t - 0.55) / 0.45, 0, 1)) end
+			local s = math.clamp(s0 * st[2] * (1 - 0.1 * t), 0, 1)
+			-- smooth, gentle gradients only: nothing sparkles at a distance or glows at the tips
+			local v = math.clamp(v0 * st[3] * (0.9 + 0.16 * t) * (0.97 + 0.05 * mid), 0, 1)
+			local col3 = Color3.fromHSV(h, s, v)
+			if st[4] > 0 then col3 = col3:Lerp(STRAW, st[4] * math.clamp((t - 0.55) / 0.45, 0, 1)) end
 			local o = (y * size + x) * 4
-			buffer.writeu8(buf, o, math.floor(c.R * 255 + 0.5))
-			buffer.writeu8(buf, o + 1, math.floor(c.G * 255 + 0.5))
-			buffer.writeu8(buf, o + 2, math.floor(c.B * 255 + 0.5))
+			buffer.writeu8(buf, o, math.floor(col3.R * shade * 255 + 0.5))
+			buffer.writeu8(buf, o + 1, math.floor(col3.G * shade * 255 + 0.5))
+			buffer.writeu8(buf, o + 2, math.floor(col3.B * shade * 255 + 0.5))
 			buffer.writeu8(buf, o + 3, 255)
 		end
 	end
 	texture:WritePixelsBuffer(Vector2.zero, Vector2.new(size, size), buf)
+end
+
+local function finishPart(p)
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Massless = true
+	p.Material = Enum.Material.Fabric -- low specular, so blades don't flash white
+	p.Color = Color3.new(1, 1, 1)
+	p.TextureContent = Content.fromObject(texture)
+	p.Name = "GrassClump"
+	return p
 end
 
 local function buildVariant(rng)
@@ -99,23 +119,29 @@ local function buildVariant(rng)
 		outward = (outward * 0.4 + Vector3.new(math.cos(la), 0, math.sin(la)) * 0.6).Unit -- mostly random lean so clumps don't read as tufts
 		local face = rng:NextNumber(0, math.pi)
 		local side = Vector3.new(math.cos(face), 0, math.sin(face))
+		local across = UP:Cross(side)
+		local wave, wphase = c.Wave * h * rng:NextNumber(0.5, 1), rng:NextNumber(0, math.pi * 2)
 		local col = rng:NextInteger(0, styles - 1)
 		local u0, u1 = (col + 0.06) / styles, (col + 0.94) / styles
 
-		local left, right, shades = {}, {}, {}
+		local centers, left, right, bladeN = {}, {}, {}, {}
 		for s = 0, c.Segments do
 			local t = s / c.Segments
-			local center = rootP + UP * (h * t) + outward * (lean * t * t)
-			local half = w * 0.5 * (1 - t) ^ 0.8
-			left[s] = center - side * half
-			right[s] = center + side * half
-			shades[s] = math.clamp(lerp(c.BaseShade, c.TipShade, t), 0, 1)
+			centers[s] = rootP + UP * (h * t) + outward * (lean * t * t) + across * (wave * t * math.sin(t * math.pi * 1.5 + wphase))
+		end
+		for s = 0, c.Segments do
+			local t = s / c.Segments
+			local tangent = (centers[math.min(s + 1, c.Segments)] - centers[math.max(s - 1, 0)]).Unit
+			local half = w * 0.5 * (1 - t) ^ 0.6
+			left[s] = centers[s] - side * half
+			right[s] = centers[s] + side * half
+			bladeN[s] = side:Cross(tangent).Unit
 			minV, maxV = minV:Min(left[s]):Min(right[s]), maxV:Max(left[s]):Max(right[s])
 		end
 
 		-- both faces get their own vertices so each side keeps a clean normal
 		for _, flip in { false, true } do
-			local vl, vr, cid, ul, ur = {}, {}, {}, {}, {}
+			local vl, vr, ul, ur, nid = {}, {}, {}, {}, {}
 			for s = 0, c.Segments do
 				local t = s / c.Segments
 				vl[s] = em:AddVertex(left[s])
@@ -126,38 +152,31 @@ local function buildVariant(rng)
 					vr[s] = em:AddVertex(right[s])
 					ur[s] = em:AddUV(Vector2.new(u1, 1 - t))
 				end
-				cid[s] = em:AddColor(Color3.new(shades[s], shades[s], shades[s]), 1)
+				-- per-vertex normals that follow the curve and lean up, so light rolls smoothly along each blade
+				nid[s] = em:AddNormal((UP * c.NormalUp + bladeN[s] * ((if flip then -1 else 1) * (1 - c.NormalUp))).Unit)
 			end
-			local n = em:AddNormal((UP * 0.8 + outward * (if flip then -0.35 else 0.35)).Unit)
-			local function tri(a1, b1, c1, ua, ub, uc, ca, cb, cc)
+			local function tri(a1, b1, c1, ua, ub, uc, na, nb, nc)
 				local f = if flip then em:AddTriangle(a1, c1, b1) else em:AddTriangle(a1, b1, c1)
-				em:SetFaceNormals(f, { n, n, n })
+				em:SetFaceNormals(f, if flip then { na, nc, nb } else { na, nb, nc })
 				em:SetFaceUVs(f, if flip then { ua, uc, ub } else { ua, ub, uc })
-				em:SetFaceColors(f, if flip then { ca, cc, cb } else { ca, cb, cc })
 			end
 			for s = 0, c.Segments - 1 do
 				if s + 1 == c.Segments then
-					tri(vl[s], vr[s], vl[s + 1], ul[s], ur[s], ul[s + 1], cid[s], cid[s], cid[s + 1])
+					tri(vl[s], vr[s], vl[s + 1], ul[s], ur[s], ul[s + 1], nid[s], nid[s], nid[s + 1])
 				else
-					tri(vl[s], vr[s], vr[s + 1], ul[s], ur[s], ur[s + 1], cid[s], cid[s], cid[s + 1])
-					tri(vl[s], vr[s + 1], vl[s + 1], ul[s], ur[s + 1], ul[s + 1], cid[s], cid[s + 1], cid[s + 1])
+					tri(vl[s], vr[s], vr[s + 1], ul[s], ur[s], ur[s + 1], nid[s], nid[s], nid[s + 1])
+					tri(vl[s], vr[s + 1], vl[s + 1], ul[s], ur[s + 1], ul[s + 1], nid[s], nid[s + 1], nid[s + 1])
 				end
 			end
 		end
 	end
 
-	local p = AssetService:CreateMeshPartAsync(Content.fromObject(em))
-	p.Anchored = true
-	p.CanCollide = false
-	p.CanQuery = false
-	p.CanTouch = false
-	p.CastShadow = false
-	p.Massless = true
-	p.Material = Enum.Material.SmoothPlastic
-	p.Color = Color3.new(1, 1, 1)
-	p.TextureContent = Content.fromObject(texture)
-	p.Name = "GrassClump"
-	return { Part = p, Offset = (minV + maxV) / 2, Mesh = em }
+	return { Part = finishPart(AssetService:CreateMeshPartAsync(Content.fromObject(em))), Offset = (minV + maxV) / 2, Mesh = em }
+end
+
+-- Uploaded clump meshes (GrassConfig.Clump.Meshes); the texture is still painted here so the colour stays live.
+local function loadVariant(def)
+	return { Part = finishPart(AssetService:CreateMeshPartAsync(Content.fromUri("rbxassetid://" .. def.Id))), Offset = def.Offset }
 end
 
 local function recolor()
@@ -198,8 +217,9 @@ local function chunkFor(pos)
 	return ch
 end
 
--- Areas are cut into ChunkSize tiles that are generated lazily when the camera gets close. With streaming on,
--- a tile whose rays hit nothing (terrain not streamed in yet) is retried on a later pass.
+-- Areas are cut into ChunkSize tiles that are generated lazily when the camera gets close and destroyed again when
+-- it moves far away (tiles are seeded, so they come back identical). With streaming on, a tile whose rays hit
+-- nothing (terrain not streamed in yet) is retried on a later pass.
 local tiles = {}
 
 local function addArea(area)
@@ -214,6 +234,7 @@ local function addArea(area)
 				Area = area, Seed = (area:GetAttribute("Seed") or 1) * 7919 + n,
 				X0 = lx, Z0 = lz, X1 = math.min(lx + size, half.X), Z1 = math.min(lz + size, half.Z),
 				Center = area.CFrame:PointToWorldSpace(Vector3.new(lx + size / 2, 0, lz + size / 2)),
+				Ids = {}, Loaded = false, Tries = 0,
 			})
 		end
 	end
@@ -230,17 +251,27 @@ local function generateTile(tile)
 	local minNormalY = math.cos(math.rad(P.MaxSlope))
 	local heightScale = area:GetAttribute("HeightScale") or 1
 	local cellSize = P.CellSize
+	local noiseZ = (area:GetAttribute("Seed") or 1) + 0.37
 	local anyHit = false
 	for lx = tile.X0, tile.X1 - 0.01, spacing do
 		for lz = tile.Z0, tile.Z1 - 0.01, spacing do
-			local top = cf:PointToWorldSpace(Vector3.new(lx + rng:NextNumber(0.05, 0.95) * spacing, size.Y / 2, lz + rng:NextNumber(0.05, 0.95) * spacing))
+			local px, pz = lx + rng:NextNumber(0.05, 0.95) * spacing, lz + rng:NextNumber(0.05, 0.95) * spacing
+			local fade = math.clamp(math.min(size.X / 2 - math.abs(px), size.Z / 2 - math.abs(pz)) / P.EdgeFade, 0, 1)
+			local top = cf:PointToWorldSpace(Vector3.new(px, size.Y / 2, pz))
 			local hit = workspace:Raycast(top, -UP * size.Y, rayParams)
 			anyHit = anyHit or hit ~= nil
-			if hit and hit.Instance == workspace.Terrain and P.Materials[hit.Material.Name] and hit.Normal.Y >= minNormalY then
-				count += 1
-				local i = count
+			-- two octaves of noise gather the grass into natural patches with bare ground between them
+			local n = math.noise(top.X / P.PatchScale, top.Z / P.PatchScale, noiseZ) + 0.5 * math.noise(top.X / (P.PatchScale * 0.35), top.Z / (P.PatchScale * 0.35), noiseZ + 7.1)
+			local patch = math.clamp(P.PatchFill + n * P.PatchContrast, 0, 1)
+			if hit and hit.Instance == workspace.Terrain and P.Materials[hit.Material.Name] and hit.Normal.Y >= minNormalY and rng:NextNumber() <= fade ^ 0.6 * patch then
+				local i = table.remove(free)
+				if not i then
+					count += 1
+					i = count
+				end
+				table.insert(tile.Ids, i)
 				local variant = variants[rng:NextInteger(1, #variants)]
-				local s = rng:NextNumber(Config.Clump.Scale[1], Config.Clump.Scale[2]) * heightScale
+				local s = rng:NextNumber(Config.Clump.Scale[1], Config.Clump.Scale[2]) * heightScale * (0.4 + 0.6 * fade) * (0.7 + 0.3 * patch)
 				local p = variant.Part:Clone()
 				p.Size = variant.Part.Size * Vector3.new(s, s * rng:NextNumber(0.85, 1.15), s)
 				local scale = p.Size / variant.Part.Size
@@ -248,6 +279,7 @@ local function generateTile(tile)
 				groundPos[i] = hit.Position - UP * Config.Clump.Sink
 				yaw[i] = CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0)
 				offset[i] = CFrame.new(variant.Offset * scale)
+				rest[i] = yaw[i] * offset[i]
 				stiff[i] = 1 + rng:NextNumber(-Config.Bend.Variation, Config.Bend.Variation)
 				bx[i], bz[i], vx[i], vz[i] = 0, 0, 0, 0
 				p.CFrame = CFrame.new(groundPos[i]) * yaw[i] * offset[i]
@@ -261,6 +293,7 @@ local function generateTile(tile)
 				local cell = cells[ck]
 				if not cell then cell = {} cells[ck] = cell end
 				table.insert(cell, i)
+				cellOf[i] = ck
 				budget += 1
 				if budget >= P.BuildBudget then
 					budget = 0
@@ -272,20 +305,48 @@ local function generateTile(tile)
 	return anyHit
 end
 
+local function swapRemove(list, v)
+	local at = table.find(list, v)
+	if at then
+		list[at] = list[#list]
+		list[#list] = nil
+	end
+end
+
+local function unloadTile(tile)
+	for _, i in tile.Ids do
+		part[i]:Destroy()
+		part[i] = nil
+		active[i], windSet[i] = nil, nil
+		swapRemove(cells[cellOf[i]], i)
+		swapRemove(chunkOf[i].Ids, i)
+		table.insert(free, i)
+	end
+	table.clear(tile.Ids)
+	tile.Loaded, tile.Tries = false, 0
+end
+
 local function generateNearby(camPos)
 	local range = tier.DrawDistance + Config.Placement.ChunkSize
+	local keep = range + Config.Placement.UnloadMargin
 	local filtered = false
 	for idx = #tiles, 1, -1 do
 		local tile = tiles[idx]
+		local d = Vector2.new(tile.Center.X - camPos.X, tile.Center.Z - camPos.Z).Magnitude
 		if not tile.Area.Parent then
+			if tile.Loaded then unloadTile(tile) end
 			table.remove(tiles, idx)
-		elseif Vector2.new(tile.Center.X - camPos.X, tile.Center.Z - camPos.Z).Magnitude <= range then
+		elseif tile.Loaded then
+			if d > keep then unloadTile(tile) end
+		elseif d > keep then
+			tile.Tries = 0
+		elseif d <= range and tile.Tries < 6 then
 			if not filtered then
 				refreshRayFilter()
 				filtered = true
 			end
-			tile.Tries = (tile.Tries or 0) + 1
-			if generateTile(tile) or tile.Tries >= 6 then table.remove(tiles, idx) end
+			tile.Tries += 1
+			tile.Loaded = generateTile(tile)
 		end
 	end
 end
@@ -390,6 +451,25 @@ end
 
 local moveParts, moveCFrames = {}, {}
 
+-- tilt by angle |(ax, az)| toward (ax, az), about the clump's base
+local function pose(i, ax, az)
+	local g = groundPos[i]
+	local ang = math.sqrt(ax * ax + az * az)
+	if ang < 1e-5 then return CFrame.new(g) * rest[i] end
+	local s = math.sin(ang * 0.5) / ang
+	return CFrame.new(g.X, g.Y, g.Z, az * s, 0, -ax * s, math.cos(ang * 0.5)) * rest[i]
+end
+
+-- rolling gusts travel along the wind direction, plus a small per-clump flutter
+local function windAt(i)
+	local W = Config.Wind
+	local g = groundPos[i]
+	local wave = math.sin((g.X * windDir.X + g.Z * windDir.Z) * (2 * math.pi / W.WaveLength) - windTime * W.Speed) * 0.5 + 0.5
+	local a = W.Strength * (W.Calm + (1 - W.Calm) * wave * wave) + W.Flutter * math.sin(windTime * W.FlutterSpeed + g.X * 0.7 + g.Z * 1.3)
+	a *= windSet[i]
+	return windDir.X * a, windDir.Z * a
+end
+
 local function step(dt)
 	local t0 = os.clock()
 	local cam = workspace.CurrentCamera
@@ -405,6 +485,7 @@ local function step(dt)
 	local n = 0
 	local sub = math.clamp(math.ceil(dt / (1 / 60)), 1, 2)
 	local h = dt / sub
+	windTime += dt
 	for i in active do
 		local targetX, targetZ = 0, 0
 		if touched[i] then
@@ -425,23 +506,23 @@ local function step(dt)
 			bz[i] += vz[i] * h
 		end
 		local ang = math.sqrt(bx[i] * bx[i] + bz[i] * bz[i])
-		local cf
 		if not touched[i] and ang < B.SleepAngle and vx[i] * vx[i] + vz[i] * vz[i] < 1e-4 then
 			bx[i], bz[i], vx[i], vz[i] = 0, 0, 0, 0
 			active[i] = nil
-			cf = CFrame.new(groundPos[i]) * yaw[i] * offset[i]
-		elseif ang > 1e-5 then
-			if ang > maxA then
-				bx[i], bz[i] = bx[i] * maxA / ang, bz[i] * maxA / ang
-				ang = maxA
-			end
-			cf = CFrame.new(groundPos[i]) * CFrame.fromAxisAngle(Vector3.new(bz[i], 0, -bx[i]) / ang, ang) * yaw[i] * offset[i]
-		else
-			cf = CFrame.new(groundPos[i]) * yaw[i] * offset[i]
+		elseif ang > maxA then
+			bx[i], bz[i] = bx[i] * maxA / ang, bz[i] * maxA / ang
 		end
+		if not windSet[i] then
+			n += 1
+			moveParts[n] = part[i]
+			moveCFrames[n] = pose(i, bx[i], bz[i])
+		end
+	end
+	for i in windSet do
+		local wx, wz = windAt(i)
 		n += 1
 		moveParts[n] = part[i]
-		moveCFrames[n] = cf
+		moveCFrames[n] = pose(i, bx[i] + wx, bz[i] + wz)
 	end
 	for k = n + 1, #moveParts do
 		moveParts[k] = nil
@@ -450,6 +531,36 @@ local function step(dt)
 	if n > 0 then workspace:BulkMoveTo(moveParts, moveCFrames, Enum.BulkMoveMode.FireCFrameChanged) end
 	stats.Active = n
 	stats.StepMs = lerp(stats.StepMs, (os.clock() - t0) * 1000, 0.1)
+end
+
+-- Clumps within the tier's WindRadius sway; strength fades out toward the edge so nothing pops when it leaves.
+local function updateWind(camPos)
+	local r = tier.WindRadius or 0
+	local new, swaying = {}, 0
+	if r > 0 then
+		local cs = Config.Placement.CellSize
+		local edge = r * 0.3
+		for cx = math.floor((camPos.X - r) / cs), math.floor((camPos.X + r) / cs) do
+			for cz = math.floor((camPos.Z - r) / cs), math.floor((camPos.Z + r) / cs) do
+				local cell = cells[key(cx, cz)]
+				if cell then
+					for _, i in cell do
+						local g = groundPos[i]
+						local d = math.sqrt((g.X - camPos.X) ^ 2 + (g.Z - camPos.Z) ^ 2)
+						if d < r and chunkOf[i].Visible and part[i].Parent then
+							new[i] = math.min(1, (r - d) / edge)
+							swaying += 1
+						end
+					end
+				end
+			end
+		end
+	end
+	for i in windSet do
+		if not new[i] and not active[i] then part[i].CFrame = pose(i, 0, 0) end
+	end
+	windSet = new
+	stats.Wind = swaying
 end
 
 local function updateVisibility()
@@ -466,15 +577,29 @@ local function updateVisibility()
 		if want then visible += #ch.Ids end
 	end
 	root:SetAttribute("Visible", visible)
-	root:SetAttribute("Clumps", count)
+	root:SetAttribute("Clumps", count - #free)
 	root:SetAttribute("Active", stats.Active)
 	root:SetAttribute("StepMs", math.round(stats.StepMs * 1000) / 1000)
+	root:SetAttribute("Wind", stats.Wind)
+end
+
+-- Player settings (GraphicsController): a tier by name, with optional displacement caps on top of it.
+function GrassController.SetQuality(name: string, displacement: { [string]: number }?)
+	local t = table.clone(Config.Tiers[name] or Config.Tiers.High)
+	if displacement then
+		for k, v in displacement do t[k] = math.min(v, t[k]) end
+	end
+	tier, tierName = t, name
+	if root then root:SetAttribute("Quality", name) end
+end
+
+function GrassController.IsRunning(): boolean
+	return running
 end
 
 function GrassController.Start()
 	if not Config.Enabled then return end
-	local tierName
-	tier, tierName = pickTier()
+	if not tier then tier, tierName = pickTier() end
 	root = Instance.new("Folder")
 	root.Name = "GrassClient"
 	root:SetAttribute("Quality", tierName)
@@ -482,13 +607,18 @@ function GrassController.Start()
 
 	local ok, err = pcall(function()
 		texture = AssetService:CreateEditableImage({ Size = Vector2.new(Config.Texture.Size, Config.Texture.Size) })
-		local rng = Random.new(7)
-		for v = 1, Config.Clump.Variants do variants[v] = buildVariant(rng) end
+		if Config.Clump.Meshes then
+			for v, def in Config.Clump.Meshes do variants[v] = loadVariant(def) end
+		else
+			local rng = Random.new(7)
+			for v = 1, Config.Clump.Variants do variants[v] = buildVariant(rng) end
+		end
 	end)
 	if not ok then
 		warn("[GrassController] clump mesh build failed (enable Mesh/Image APIs in Game Settings > Security): " .. tostring(err))
 		return
 	end
+	running = true
 	recolor()
 	local stored = ReplicatedStorage:FindFirstChild("WorldColors")
 	if stored then stored:GetAttributeChangedSignal("GrassClumps"):Connect(recolor) end
@@ -509,6 +639,7 @@ function GrassController.Start()
 		while true do
 			generateNearby(workspace.CurrentCamera.CFrame.Position)
 			updateVisibility()
+			updateWind(workspace.CurrentCamera.CFrame.Position)
 			task.wait(0.5)
 		end
 	end)
