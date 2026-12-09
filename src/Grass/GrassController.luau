@@ -49,7 +49,7 @@ end
 local texture -- shared EditableImage, 4 blade styles side by side, repainted when the grass colour changes
 local STRAW = Color3.fromHex("b9a66b")
 -- hue shift, saturation, value, how far the tip dries toward straw
-local STYLES = { { 0, 1, 1, 0 }, { -0.02, 0.92, 1.1, 0.2 }, { 0.025, 1.05, 0.84, 0 }, { -0.035, 0.8, 1.04, 0.55 } }
+local STYLES = { { 0, 1, 1, 0 }, { -0.02, 0.92, 1.1, 0.2 }, { 0.02, 1.05, 0.9, 0 }, { -0.035, 0.85, 1.06, 0.3 } }
 
 local function paintTexture()
 	local size = Config.Texture.Size
@@ -66,9 +66,9 @@ local function paintTexture()
 			local st = STYLES[col + 1]
 			local u = (x - col * colW + 0.5) / colW
 			local mid = 1 - math.abs(u - 0.5) * 2 -- 1 on the midrib, 0 at the edges
-			local h = (h0 + st[1] - 0.015 * t) % 1
+			local h = (h0 + st[1] - 0.03 * t) % 1
 			local s = math.clamp(s0 * st[2] * (1 - 0.15 * t), 0, 1)
-			local v = math.clamp(v0 * st[3] * (0.85 + 0.3 * t) * (0.88 + 0.14 * mid) * (1 + 0.07 * streak[x]) * (1 + rng:NextNumber(-0.03, 0.03)), 0, 1)
+			local v = math.clamp(v0 * st[3] * (0.95 + 0.3 * t) * (0.9 + 0.12 * mid) * (1 + 0.07 * streak[x]) * (1 + rng:NextNumber(-0.03, 0.03)), 0, 1)
 			local c = Color3.fromHSV(h, s, v)
 			if st[4] > 0 then c = c:Lerp(STRAW, st[4] * math.clamp((t - 0.55) / 0.45, 0, 1)) end
 			local o = (y * size + x) * 4
@@ -95,6 +95,8 @@ local function buildVariant(rng)
 		local h = rng:NextNumber(c.Height[1], c.Height[2])
 		local w = rng:NextNumber(c.Width[1], c.Width[2])
 		local lean = c.Lean * rng:NextNumber(0.4, 1.3)
+		local la = rng:NextNumber(0, math.pi * 2)
+		outward = (outward * 0.4 + Vector3.new(math.cos(la), 0, math.sin(la)) * 0.6).Unit -- mostly random lean so clumps don't read as tufts
 		local face = rng:NextNumber(0, math.pi)
 		local side = Vector3.new(math.cos(face), 0, math.sin(face))
 		local col = rng:NextInteger(0, styles - 1)

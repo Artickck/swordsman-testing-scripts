@@ -15,23 +15,23 @@ return {
 
 	-- Shared clump meshes, built once per client with EditableMesh (Game Settings > Security > Mesh/Image APIs).
 	Clump = {
-		Variants = 4,
-		Blades = { 7, 11 },
-		Height = { 0.9, 1.6 },
-		Width = { 0.16, 0.27 },
-		Spread = 0.5, -- blade root scatter radius
-		Lean = 0.4, -- natural outward curve at the tip
-		Segments = 3,
-		BaseShade = 0.6, -- vertex ambient occlusion toward the root (colour comes from the texture)
+		Variants = 6,
+		Blades = { 22, 30 },
+		Height = { 1.9, 2.9 },
+		Width = { 0.09, 0.15 },
+		Spread = 0.85, -- blade root scatter radius
+		Lean = 0.35, -- natural outward curve at the tip
+		Segments = 2,
+		BaseShade = 0.55, -- vertex ambient occlusion toward the root (colour comes from the texture)
 		TipShade = 1.0,
-		Scale = { 0.8, 1.2 },
-		Sink = 0.2, -- studs pushed into the ground so slopes never show a floating base
+		Scale = { 0.85, 1.15 },
+		Sink = 0.3, -- studs pushed into the ground so slopes never show a floating base
 	},
 
 	Texture = { Size = 128 }, -- painted at load from the grass colour; 4 blade styles side by side
 
 	Placement = {
-		Density = 0.55, -- clumps per square stud (an area's "Density" attribute overrides)
+		Density = 0.42, -- clumps per square stud (an area's "Density" attribute overrides)
 		Materials = { Grass = true, LeafyGrass = true },
 		MaxSlope = 38,
 		ChunkSize = 32,
@@ -53,7 +53,7 @@ return {
 	AirFade = 4, -- studs above the grass where a jumping body stops pushing
 
 	Bend = {
-		MaxAngle = rad(68),
+		MaxAngle = rad(60),
 		PushStiffness = 180,
 		RecoverStiffness = 26,
 		Damping = 0.62, -- below 1 gives a small organic overshoot on recovery
@@ -61,5 +61,5 @@ return {
 		SleepAngle = 0.01,
 	},
 
-	Color = Color3.fromHex("6f8a45"), -- default; ReplicatedStorage.WorldColors.GrassClumps overrides
+	Color = Color3.fromHex("7a9c3c"), -- default; ReplicatedStorage.WorldColors.GrassClumps overrides
 }
